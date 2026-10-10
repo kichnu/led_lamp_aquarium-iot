@@ -106,8 +106,9 @@ i `CURVE_EDITOR_IMPLEMENTATION.md`.
 - Wentylator feedforward, bez czujnika: `P = Σ power_frac · duty` (duty po gammie/`min_duty`), przeliczane co ~30 s
   i wprost na PWM = min(P, 100 %) (Σ może przekroczyć 1). Histereza: wyłączony → start przy P ≥ 20 %,
   włączony → stop przy P < 18 %. Bez kick-startu.
-- Tryb testowy: start od 50 %, bez timeoutu. Tryb nocny: preset z FRAM, tylko ręcznie. Jedna wspólna rampa dla przełączeń trybów i programów: domyślnie 10 s, zakres
-  3–30 s w GUI (`ramp_s` w FRAM).
+- Tryb testowy: start od 50 %, bez timeoutu. Tryb nocny: preset z FRAM, tylko ręcznie. Jedna wspólna rampa dla
+  przełączeń trybów i programów. ~~domyślnie 10 s, zakres 3–30 s w GUI (`ramp_s` w FRAM)~~ → od 2026-10-10 stała
+  5 s w kodzie, bez ustawienia w GUI (patrz „Synchronizacja trybów”; jeszcze niezaimplementowane).
 - GUI trybów (2026-09-26): przełącznik Auto Mode / Service Mode (wzorzec z dolewki) w karcie statusu; Service Mode
   to stan samego GUI — odblokowuje Night Light / Test Light, lampa dalej jedzie programem do wyboru jednego z nich;
   powrót do Auto = `manual-exit`. Test Light: słupki kanałów w karcie statusu stają się suwakami (kreska = wartość
@@ -121,6 +122,23 @@ i `CURVE_EDITOR_IMPLEMENTATION.md`.
 - Jeden punkt dostępowy — kanał ESP-NOW = kanał połączenia Wi-Fi, bez przypinania BSSID / stałego kanału.
 - „Ustaw na wszystkich” działa od razu: każda lampa (po pobraniu brakującego programu) przełącza się zwykłą
   rampą, bez potwierdzania na pozostałych lampach.
+
+### Synchronizacja trybów (2026-10-10) — do implementacji później
+Cel: z dashboardu VPS jednej lampy obsługiwać wszystkie.
+- Synchronizowane jest przełączanie trybów: Night Light, Test Light i powrót do Auto — zawsze na wszystkich
+  lampach online, bez wyboru „This lamp / All lamps”.
+- Settings zostają lokalne dla każdej lampy: sekcje „Lamp”, „Night Light preset”, „Channels”. Night Light na
+  każdej lampie włącza jej własny preset.
+- Test Light synchronizowany na żywo: suwaki na jednej lampie ustawiają te same wartości (% mocy kanału) na
+  wszystkich. Wartości pośrednie bez ACK, ostatnia (puszczenie suwaka) z ACK i ponawianiem, numer sekwencji
+  w sesji testu przeciw spóźnionym powtórkom.
+- Rampa: ustawienie `ramp_s` usuwane z Settings, stała w kodzie 5 s (wspólna dla przełączeń trybów i programów
+  — przejścia grupowe trwają tyle samo na każdej lampie). Pole `ramp_s` w LAMP_CONFIG zostaje nieużywane
+  (bez zmiany layoutu FRAM).
+- Wartości ręczne (Test Light) nakładane od razu po żądaniu HTTP / ramce ESP-NOW, bez czekania na tick silnika
+  światła 100 ms — różnica między lampami ~5–15 ms zamiast do ~110 ms.
+- Rozjazd trybów (np. lampa była offline przy poleceniu) widoczny w karcie Lamps; wyrównanie ręcznym przyciskiem
+  jak „Apply active program to all lamps”, bez automatycznego wchodzenia w Night po powrocie lampy.
 
 ---
 
