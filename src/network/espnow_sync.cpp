@@ -264,7 +264,7 @@ static Peer* addPeer(const uint8_t* mac) {
     info.ifidx = WIFI_IF_STA;
     info.encrypt = false;       // authenticity from HMAC; content is not secret
     if (!esp_now_is_peer_exist(mac)) esp_now_add_peer(&info);
-    LOG_INFO("ESP-NOW: nowa lampa %02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    LOG_INFO("ESP-NOW: new lamp %02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     return slot;
 }
 
@@ -417,7 +417,7 @@ static void requestChunk() {
 static void abortTransfer(const char* why) {
     char hex[17];
     hexId(s_xfer.id, hex);
-    LOG_WARNING("ESP-NOW: pobieranie %s przerwane (%s)", hex, why);
+    LOG_WARNING("ESP-NOW: fetch of %s aborted (%s)", hex, why);
     if (s_pendingActivate == s_xfer.id) s_pendingActivate = 0;
     s_xfer.active = false;
 }
@@ -428,7 +428,7 @@ static void startNextFetch() {
         dropFromQueue(it.id);
         if (findProgram(it.id) || isTombstoned(it.id)) continue;
         if (catalogCount() >= FRAM_PROGRAM_SLOTS) {
-            LOG_WARNING("ESP-NOW: biblioteka pełna — program z innej lampy pominięty");
+            LOG_WARNING("ESP-NOW: library full — program from another lamp skipped");
             s_fetchCount = 0;
             return;
         }
@@ -446,7 +446,7 @@ static void finishTransfer() {
     char hex[17];
     hexId(s_xfer.id, hex);
     if (e != PROG_OK) {
-        LOG_WARNING("ESP-NOW: program %s odrzucony (%s)", hex, programErrorStr(e));
+        LOG_WARNING("ESP-NOW: program %s rejected (%s)", hex, programErrorStr(e));
         if (s_pendingActivate == s_xfer.id) s_pendingActivate = 0;
         return;
     }
@@ -459,22 +459,22 @@ static void finishTransfer() {
 
 static void onProgData(const Peer& from, const ProgDataBody& b, size_t len) {
     if (!s_xfer.active || b.id != s_xfer.id || !macEq(from.mac, s_xfer.mac)) return;
-    if (b.total == 0) { abortTransfer("brak programu u nadawcy"); return; }
+    if (b.total == 0) { abortTransfer("sender has no such program"); return; }
     if (b.chunk != s_xfer.next) return;                    // late duplicate
     if (b.chunk == 0) {
         if (b.total > PROGRAM_BLOB_MAX || b.chunks != (b.total + CHUNK_DATA - 1) / CHUNK_DATA) {
-            abortTransfer("zły rozmiar");
+            abortTransfer("bad size");
             return;
         }
         s_xfer.total = b.total;
         s_xfer.chunks = b.chunks;
     } else if (b.total != s_xfer.total || b.chunks != s_xfer.chunks) {
-        abortTransfer("zmiana rozmiaru");
+        abortTransfer("size changed");
         return;
     }
     uint16_t off = b.chunk * CHUNK_DATA;
     uint16_t expect = (s_xfer.total - off > CHUNK_DATA) ? CHUNK_DATA : s_xfer.total - off;
-    if (b.len != expect || len < offsetof(ProgDataBody, data) + b.len) { abortTransfer("zła porcja"); return; }
+    if (b.len != expect || len < offsetof(ProgDataBody, data) + b.len) { abortTransfer("bad chunk"); return; }
     memcpy(s_rxBlob + off, b.data, b.len);
     s_xfer.retries = 0;
     if (++s_xfer.next >= s_xfer.chunks) finishTransfer();
@@ -494,7 +494,7 @@ static void onHeartbeat(Peer& p, const HbBody& b) {
     p.have_hb = true;
     if (b.mode_clock > s_clockSeen) s_clockSeen = b.mode_clock;
     if (first) {
-        LOG_INFO("ESP-NOW: lampa %s (%s), aktywny: %s", p.hb.name, IPAddress(b.ip).toString().c_str(), p.hb.active_name);
+        LOG_INFO("ESP-NOW: lamp %s (%s), active: %s", p.hb.name, IPAddress(b.ip).toString().c_str(), p.hb.active_name);
         scheduleHeartbeat();   // let the new lamp see us right away
     }
 
@@ -509,7 +509,7 @@ static void onHeartbeat(Peer& p, const HbBody& b) {
         int32_t delta = (int32_t)(b.utc - (uint32_t)time(nullptr));
         bool rateOk = !s_timeSetOnce || millis() - s_lastTimeSetMs >= TIME_SET_MIN_MS;
         if (!isTimeValid() || (abs(delta) >= TIME_SET_TOL_S && rateOk)) {
-            LOG_INFO("ESP-NOW: korekta czasu o %ld s od %s", (long)delta, p.hb.name);
+            LOG_INFO("ESP-NOW: time corrected by %ld s from %s", (long)delta, p.hb.name);
             setTimeFromPeer(b.utc);
             s_lastTimeSetMs = millis();
             s_timeSetOnce = true;
@@ -553,12 +553,12 @@ static void onActivate(Peer& p, const ActivateBody& b) {
         } else if (findProgram(b.id)) {
             s_pendingActivate = 0;
             if (activeProgram().id != b.id && activateProgram(b.id) == PROG_OK) onActiveProgramChanged();
-            LOG_INFO("ESP-NOW: „ustaw na wszystkich” od %s — %s", p.hb.name, activeProgram().name);
+            LOG_INFO("ESP-NOW: set-on-all from %s — %s", p.hb.name, activeProgram().name);
         } else {
             ack.status = ACK_FETCHING;
             s_pendingActivate = b.id;
             enqueueFetch(b.id, p.mac, true);
-            LOG_INFO("ESP-NOW: „ustaw na wszystkich” od %s — pobieram %s", p.hb.name, hex);
+            LOG_INFO("ESP-NOW: set-on-all from %s — fetching %s", p.hb.name, hex);
         }
     } else {
         ack.status = (s_pendingActivate == b.id) ? ACK_FETCHING : ACK_ACTIVATED;
@@ -570,7 +570,7 @@ static void onAck(const Peer& p, const AckBody& b) {
     for (auto& a : s_act) {
         if (!a.used || a.cmd_id != b.cmd_id || !macEq(a.mac, p.mac)) continue;
         a.used = false;
-        if (b.status == ACK_REJECTED) LOG_WARNING("ESP-NOW: %s odrzuciła program (skasowany)", p.hb.name);
+        if (b.status == ACK_REJECTED) LOG_WARNING("ESP-NOW: %s rejected the program (deleted)", p.hb.name);
     }
 }
 
@@ -692,7 +692,7 @@ static void onSent(const uint8_t* mac, esp_now_send_status_t status) {
 void initEspNow() {
     const char* pass = getWiFiPassword();
     if (!pass || !pass[0]) {
-        LOG_WARNING("ESP-NOW wyłączony — brak hasła Wi-Fi (klucz grupy)");
+        LOG_WARNING("ESP-NOW disabled — no Wi-Fi password (group key)");
         return;
     }
     // Group key = SHA-256(context + Wi-Fi password) — provisioning unchanged (USTALENIA.md)
@@ -709,7 +709,7 @@ void initEspNow() {
 
     WiFi.setSleep(false);       // modem sleep drops ESP-NOW frames between beacons
     if (esp_now_init() != ESP_OK) {
-        LOG_ERROR("ESP-NOW: esp_now_init nieudany");
+        LOG_ERROR("ESP-NOW: esp_now_init failed");
         return;
     }
     s_rxQueue = xQueueCreate(12, sizeof(RxItem));
@@ -726,7 +726,7 @@ void initEspNow() {
     WiFi.macAddress(s_selfMac);
     s_bootId = esp_random();
     s_enabled = true;
-    LOG_INFO("ESP-NOW gotowy (MAC %s)", WiFi.macAddress().c_str());
+    LOG_INFO("ESP-NOW ready (MAC %s)", WiFi.macAddress().c_str());
 }
 
 void updateEspNow() {
@@ -770,7 +770,7 @@ void updateEspNow() {
         if (a.tries >= ACT_RETRIES) {
             a.used = false;
             Peer* p = findPeer(a.mac);
-            LOG_WARNING("ESP-NOW: brak potwierdzenia „ustaw na wszystkich” od %s", p ? p->hb.name : "?");
+            LOG_WARNING("ESP-NOW: no set-on-all ack from %s", p ? p->hb.name : "?");
             continue;
         }
         ActivateBody b = { a.id, a.cmd_id };
