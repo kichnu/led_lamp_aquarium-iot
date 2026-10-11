@@ -129,6 +129,23 @@ Checklist:
   (na `--host_port`) — typowa reguła firewalla "IoT może być odpytywane, nie
   może samo wchodzić do LAN" to blokuje. Potrzebna tymczasowa reguła forward
   (src=urządzenie, dst=komp, dst-port=host_port).
+- **`Listen Failed: [Errno 98] Address already in use` przy kolejnym uploadzie
+  (do ~60 s po poprzednim)** — `TIME-WAIT` na kompie po poprzednim połączeniu
+  zwrotnym na `--host_port`. espota zamyka połączenie zaraz po odebraniu `OK`,
+  więc zwykle to komp zamyka pierwszy i zostaje w `TIME-WAIT` (Linux: stałe
+  60 s, nie da się zmienić przez sysctl), a espota robi `bind()` bez
+  `SO_REUSEADDR`. Przy stałym `host_port` dotyczy też uploadu na INNE
+  urządzenie zaraz po pierwszym. Diagnoza: `ss -tano '( sport = :8266 )'`
+  → `TIME-WAIT ... timer:(timewait,32sec,0)` (zmierzone 2026-10-11, RL90).
+  Opóźnienie restartu w firmware NIE pomaga — `TIME-WAIT` jest po stronie,
+  która zamknęła pierwsza, czyli kompa. Obejście: odczekać minutę. Możliwa
+  poprawka (niewdrożona, użytkownik nie chce zmian na kompie): wrapper
+  `scripts/espota_reuse.py` ustawiający `SO_REUSEADDR` przed `bind()` i
+  uruchamiający oryginalne `espota.py` przez `runpy` + `post:` extra_script
+  podmieniający `env["UPLOADER"]` (platforma ustawia go po pre-scriptach).
+  Nie łatać `espota.py` w paczce — aktualizacja frameworka nadpisze. Gdyby
+  blokada trwała minuty, a `ss` pokazywał `LAST-ACK`/`FIN-WAIT` — to inny
+  przypadek (niepotwierdzone ponowienia FIN do zrestartowanego urządzenia).
 - **Log-socket (WiFi TCP log) NIE pokaże przyczyny crasha/paniki** — pisze się
   surowo na UART z pominięciem softwarowego loggera. Diagnoza crasha zawsze
   wymaga fizycznego USB monitora równolegle z próbą OTA.
