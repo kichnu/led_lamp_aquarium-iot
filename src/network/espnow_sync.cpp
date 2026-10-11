@@ -16,16 +16,16 @@
 
 #define FRAME_MAGIC         0x4E52      // "RN"
 #define FRAME_VERSION       1
-#define FRAME_MAX           250         // ESP-NOW v1 — działa z każdym firmware/IDF
-#define TAG_LEN             16          // HMAC-SHA256 skrócony do 128 bit
+#define FRAME_MAX           250         // ESP-NOW v1 — works with any firmware/IDF
+#define TAG_LEN             16          // HMAC-SHA256 truncated to 128 bits
 #define KEY_CONTEXT         "RL90-ESPNOW-v1:"
 
 #define HB_INTERVAL_MS      15000
-#define HB_DEBOUNCE_MS      300         // zmiana katalogu/aktywnego → heartbeat zaraz
+#define HB_DEBOUNCE_MS      300         // catalog/active change → heartbeat right away
 #define CHANGE_CHECK_MS     500
-#define PEER_ONLINE_MS      45000       // 3 heartbeaty
+#define PEER_ONLINE_MS      45000       // 3 heartbeats
 #define PEER_FORGET_MS      3600000UL
-#define LIST_REQ_MIN_MS     20000       // różny skrót → prośba o listy najwyżej co 20 s
+#define LIST_REQ_MIN_MS     20000       // hash differs → list request at most every 20 s
 #define LIST_IDS            24
 #define CHUNK_DATA          192         // ≤ 200 B (§9.4)
 #define CHUNK_TIMEOUT_MS    400
@@ -35,18 +35,18 @@
 #define ACT_RETRIES         6
 #define MODE_RETRY_MS       250
 #define MODE_RETRIES        8
-#define TIME_SET_MIN_MS     600000UL    // korekta czasu z innej lampy najwyżej co 10 min
+#define TIME_SET_MIN_MS     600000UL    // time correction from another lamp at most every 10 min
 #define TIME_SET_TOL_S      2
 #define TIME_VALID_MIN      1700000000UL
 
 enum FrameType : uint8_t {
-    FT_HB = 1,          // broadcast: stan lampy, skrót katalogu, czas
-    FT_LIST_REQ,        // prośba o listy id programów i tombstone
-    FT_LIST,            // strona listy (kind 0 = programy, 1 = tombstone)
-    FT_PROG_REQ,        // prośba o porcję programu
-    FT_PROG_DATA,       // porcja programu (total = 0: brak programu)
-    FT_ACTIVATE,        // „ustaw na wszystkich”
-    FT_ACK,             // potwierdzenie FT_ACTIVATE
+    FT_HB = 1,          // broadcast: lamp state, catalog hash, time
+    FT_LIST_REQ,        // request for program id and tombstone lists
+    FT_LIST,            // list page (kind 0 = programs, 1 = tombstones)
+    FT_PROG_REQ,        // request for a program chunk
+    FT_PROG_DATA,       // program chunk (total = 0: no such program)
+    FT_ACTIVATE,        // "set on all lamps"
+    FT_ACK,             // ack of FT_ACTIVATE
     FT_MODE,            // mode switch / live Test Light values (full state in every frame)
     FT_MODE_ACK,        // ack of FT_MODE with ack = 1
 };
@@ -58,8 +58,8 @@ struct FrameHdr {
     uint16_t magic;
     uint8_t  version;
     uint8_t  type;
-    uint32_t boot_id;           // losowy przy każdym starcie
-    uint32_t seq;               // rośnie w obrębie boot_id — odrzucanie powtórek
+    uint32_t boot_id;           // random at every boot
+    uint32_t seq;               // increases within boot_id — replay rejection
 };
 struct HbBody {
     char     name[32];
@@ -72,7 +72,7 @@ struct HbBody {
     uint8_t  prog_count;
     uint8_t  mode;
     uint8_t  time_q;
-    uint8_t  flags;             // bit0: aktywny osierocony
+    uint8_t  flags;             // bit0: active program orphaned
     char     fw[12];
     uint32_t mode_clock;        // current mode session key — a rebooted lamp catches up its clock
 };
@@ -81,7 +81,7 @@ struct ListBody {
     uint8_t  page;
     uint8_t  pages;
     uint8_t  n;
-    uint64_t ids[LIST_IDS];     // wysyłane tylko n
+    uint64_t ids[LIST_IDS];     // only n sent
 };
 struct ProgReqBody {
     uint64_t id;
@@ -93,7 +93,7 @@ struct ProgDataBody {
     uint8_t  chunk;
     uint8_t  chunks;
     uint8_t  len;
-    uint8_t  data[CHUNK_DATA];  // wysyłane tylko len
+    uint8_t  data[CHUNK_DATA];  // only len sent
 };
 struct ActivateBody {
     uint64_t id;
@@ -118,10 +118,10 @@ struct ModeAckBody {
 };
 #pragma pack(pop)
 
-static_assert(sizeof(FrameHdr) + sizeof(HbBody) + TAG_LEN <= FRAME_MAX, "HB za duży");
-static_assert(sizeof(FrameHdr) + sizeof(ListBody) + TAG_LEN <= FRAME_MAX, "LIST za duży");
-static_assert(sizeof(FrameHdr) + sizeof(ProgDataBody) + TAG_LEN <= FRAME_MAX, "PROG_DATA za duży");
-static_assert((PROGRAM_BLOB_MAX + CHUNK_DATA - 1) / CHUNK_DATA <= 255, "za dużo porcji");
+static_assert(sizeof(FrameHdr) + sizeof(HbBody) + TAG_LEN <= FRAME_MAX, "HB too large");
+static_assert(sizeof(FrameHdr) + sizeof(ListBody) + TAG_LEN <= FRAME_MAX, "LIST too large");
+static_assert(sizeof(FrameHdr) + sizeof(ProgDataBody) + TAG_LEN <= FRAME_MAX, "PROG_DATA too large");
+static_assert((PROGRAM_BLOB_MAX + CHUNK_DATA - 1) / CHUNK_DATA <= 255, "too many chunks");
 
 struct RxItem {
     uint8_t mac[6];
@@ -138,7 +138,7 @@ struct Peer {
     uint32_t last_list_req_ms;
     bool     have_hb;
     HbBody   hb;
-    uint32_t last_cmd_id;       // ostatnie FT_ACTIVATE od tej lampy (powtórzenie = tylko ACK)
+    uint32_t last_cmd_id;       // last FT_ACTIVATE from this lamp (repeat = ACK only)
 };
 
 struct FetchItem {
@@ -172,11 +172,11 @@ static uint32_t      s_txSeq = 0;
 static QueueHandle_t s_rxQueue = nullptr;
 static Peer          s_peers[ESPNOW_MAX_PEERS];
 static uint32_t      s_rxOk = 0, s_rxBad = 0;
-static uint32_t      s_txFail = 0;         // błąd esp_now_send (loop)
-static volatile uint32_t s_txNoAck = 0;    // unicast bez ACK MAC (task Wi-Fi)
+static uint32_t      s_txFail = 0;         // esp_now_send error (loop)
+static volatile uint32_t s_txNoAck = 0;    // unicast without MAC ACK (Wi-Fi task)
 
 static uint32_t s_lastHbMs = 0;
-static uint32_t s_hbDueMs = 0;          // 0 = brak zaplanowanego
+static uint32_t s_hbDueMs = 0;          // 0 = none scheduled
 static uint32_t s_lastChangeCheckMs = 0;
 static uint32_t s_lastHash = 0;
 static uint64_t s_lastActiveId = 0;
@@ -200,7 +200,7 @@ static struct {
 } s_xfer;
 static uint8_t s_rxBlob[PROGRAM_BLOB_MAX];
 
-static uint64_t s_txBlobId = 0;          // cache programu wysyłanego porcjami
+static uint64_t s_txBlobId = 0;          // cache of the program being sent in chunks
 static uint16_t s_txBlobLen = 0;
 static uint8_t  s_txBlob[PROGRAM_BLOB_MAX];
 
@@ -218,7 +218,7 @@ static ModeCmd  s_modeCmd[ESPNOW_MAX_PEERS];
 static uint8_t  s_lastMode = MODE_PROGRAM;
 
 // ===============================
-// Pomocnicze
+// Helpers
 // ===============================
 
 static bool macEq(const uint8_t* a, const uint8_t* b) { return memcmp(a, b, 6) == 0; }
@@ -249,7 +249,7 @@ static Peer* findPeer(const uint8_t* mac) {
 static Peer* addPeer(const uint8_t* mac) {
     Peer* slot = nullptr;
     for (auto& p : s_peers) if (!p.used) { slot = &p; break; }
-    if (!slot) {   // pełno — najdłużej milcząca
+    if (!slot) {   // full — evict the longest silent one
         slot = &s_peers[0];
         for (auto& p : s_peers) if (millis() - p.last_seen_ms > millis() - slot->last_seen_ms) slot = &p;
         esp_now_del_peer(slot->mac);
@@ -260,9 +260,9 @@ static Peer* addPeer(const uint8_t* mac) {
 
     esp_now_peer_info_t info = {};
     memcpy(info.peer_addr, mac, 6);
-    info.channel = 0;           // bieżący kanał (Wi-Fi)
+    info.channel = 0;           // current channel (Wi-Fi)
     info.ifidx = WIFI_IF_STA;
-    info.encrypt = false;       // autentyczność z HMAC; treść nie jest tajna
+    info.encrypt = false;       // authenticity from HMAC; content is not secret
     if (!esp_now_is_peer_exist(mac)) esp_now_add_peer(&info);
     LOG_INFO("ESP-NOW: nowa lampa %02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     return slot;
@@ -273,11 +273,11 @@ static bool peerOnline(const Peer& p) {
 }
 
 // ===============================
-// Wysyłanie
+// Sending
 // ===============================
 
 static bool sendFrame(const uint8_t* mac, FrameType type, const void* body, size_t bodyLen) {
-    if (!s_enabled || WiFi.status() != WL_CONNECTED) return false;   // bez połączenia kanał nieustalony
+    if (!s_enabled || WiFi.status() != WL_CONNECTED) return false;   // not connected = channel unknown
     uint8_t buf[FRAME_MAX];
     FrameHdr h = { FRAME_MAGIC, FRAME_VERSION, (uint8_t)type, s_bootId, ++s_txSeq };
     size_t n = sizeof(h) + bodyLen;
@@ -288,7 +288,7 @@ static bool sendFrame(const uint8_t* mac, FrameType type, const void* body, size
     n += TAG_LEN;
 
     esp_err_t err = esp_now_send(mac, buf, n);
-    if (err == ESP_ERR_ESPNOW_NO_MEM) {   // kolejka TX pełna (seria porcji/list) — chwila i jeszcze raz
+    if (err == ESP_ERR_ESPNOW_NO_MEM) {   // TX queue full (burst of chunks/lists) — wait a moment and retry once
         delay(5);
         err = esp_now_send(mac, buf, n);
     }
@@ -357,7 +357,7 @@ static void sendProgChunk(const uint8_t* mac, uint64_t id, uint8_t chunk) {
     ProgDataBody b;
     memset(&b, 0, sizeof(b));
     b.id = id;
-    if (s_txBlobId != id || isTombstoned(id)) {   // skasowany od czasu odczytu — nie wysyłać
+    if (s_txBlobId != id || isTombstoned(id)) {   // deleted since read — do not send
         s_txBlobId = 0;
         if (readProgramBlob(id, s_txBlob, s_txBlobLen)) s_txBlobId = id;
     }
@@ -377,7 +377,7 @@ static void sendProgChunk(const uint8_t* mac, uint64_t id, uint8_t chunk) {
 }
 
 // ===============================
-// Pobieranie programów
+// Program fetching
 // ===============================
 
 static bool queuedOrFetching(uint64_t id) {
@@ -460,7 +460,7 @@ static void finishTransfer() {
 static void onProgData(const Peer& from, const ProgDataBody& b, size_t len) {
     if (!s_xfer.active || b.id != s_xfer.id || !macEq(from.mac, s_xfer.mac)) return;
     if (b.total == 0) { abortTransfer("brak programu u nadawcy"); return; }
-    if (b.chunk != s_xfer.next) return;                    // spóźniona powtórka
+    if (b.chunk != s_xfer.next) return;                    // late duplicate
     if (b.chunk == 0) {
         if (b.total > PROGRAM_BLOB_MAX || b.chunks != (b.total + CHUNK_DATA - 1) / CHUNK_DATA) {
             abortTransfer("zły rozmiar");
@@ -482,7 +482,7 @@ static void onProgData(const Peer& from, const ProgDataBody& b, size_t len) {
 }
 
 // ===============================
-// Odbiór
+// Receiving
 // ===============================
 
 static void onHeartbeat(Peer& p, const HbBody& b) {
@@ -495,16 +495,16 @@ static void onHeartbeat(Peer& p, const HbBody& b) {
     if (b.mode_clock > s_clockSeen) s_clockSeen = b.mode_clock;
     if (first) {
         LOG_INFO("ESP-NOW: lampa %s (%s), aktywny: %s", p.hb.name, IPAddress(b.ip).toString().c_str(), p.hb.active_name);
-        scheduleHeartbeat();   // niech nowa lampa od razu zobaczy nas
+        scheduleHeartbeat();   // let the new lamp see us right away
     }
 
-    // Licznik nazw „Program NNNN” — max(własny, cudzy)
+    // "Program NNNN" name counter — max(own, peer)
     if (b.programs_created > sysState().programs_created) {
         sysState().programs_created = b.programs_created;
         saveSystemState();
     }
 
-    // Czas: lampa bez świeżego NTP bierze UTC od lampy, która go ma
+    // Time: a lamp without fresh NTP takes UTC from a lamp that has it
     if (b.time_q == 2 && getTimeQuality() < 2 && b.utc > TIME_VALID_MIN) {
         int32_t delta = (int32_t)(b.utc - (uint32_t)time(nullptr));
         bool rateOk = !s_timeSetOnce || millis() - s_lastTimeSetMs >= TIME_SET_MIN_MS;
@@ -516,7 +516,7 @@ static void onHeartbeat(Peer& p, const HbBody& b) {
         }
     }
 
-    // Różny skrót katalogu → prośba o listy (każda strona sama dociąga, czego jej brakuje)
+    // Catalog hash differs → request lists (each side fetches what it is missing)
     if (b.catalog_hash != s_lastHash && !s_xfer.active && s_fetchCount == 0 &&
         (p.last_list_req_ms == 0 || millis() - p.last_list_req_ms >= LIST_REQ_MIN_MS)) {
         p.last_list_req_ms = millis();
@@ -628,7 +628,7 @@ static void handleFrame(const RxItem& it) {
     }
 
     Peer* p = findPeer(it.mac);
-    if (p && p->boot_id == h.boot_id && h.seq <= p->last_seq) { s_rxBad++; return; }   // powtórka
+    if (p && p->boot_id == h.boot_id && h.seq <= p->last_seq) { s_rxBad++; return; }   // replay
     if (!p) p = addPeer(it.mac);
     p->boot_id = h.boot_id;
     p->last_seq = h.seq;
@@ -671,7 +671,7 @@ static void handleFrame(const RxItem& it) {
     }
 }
 
-// Task Wi-Fi: tylko kopia do kolejki
+// Wi-Fi task: copy to the queue only
 static void onRecv(const esp_now_recv_info_t* info, const uint8_t* data, int len) {
     if (!s_rxQueue || len <= 0 || len > FRAME_MAX) return;
     RxItem it;
@@ -695,7 +695,7 @@ void initEspNow() {
         LOG_WARNING("ESP-NOW wyłączony — brak hasła Wi-Fi (klucz grupy)");
         return;
     }
-    // Klucz grupy = SHA-256(kontekst + hasło Wi-Fi) — provisioning bez zmian (USTALENIA.md)
+    // Group key = SHA-256(context + Wi-Fi password) — provisioning unchanged (USTALENIA.md)
     {
         mbedtls_md_context_t ctx;
         mbedtls_md_init(&ctx);
@@ -707,7 +707,7 @@ void initEspNow() {
         mbedtls_md_free(&ctx);
     }
 
-    WiFi.setSleep(false);       // modem sleep gubi ramki ESP-NOW między beaconami
+    WiFi.setSleep(false);       // modem sleep drops ESP-NOW frames between beacons
     if (esp_now_init() != ESP_OK) {
         LOG_ERROR("ESP-NOW: esp_now_init nieudany");
         return;
@@ -735,11 +735,11 @@ void updateEspNow() {
     RxItem it;
     for (int i = 0; i < 6 && xQueueReceive(s_rxQueue, &it, 0) == pdTRUE; i++) handleFrame(it);
 
-    // Po odbiorze: handleFrame() ustawia last_seen_ms / req_ms / last_ms na millis() — wcześniejsze
-    // now dawałoby now − t < 0 → przekręcenie uint32 (lampa zapominana od razu, porcje ponawiane bez czekania)
+    // After RX: handleFrame() sets last_seen_ms / req_ms / last_ms to millis() — an earlier now would give
+    // now − t < 0 → uint32 wrap-around (lamp forgotten at once, chunks retried without waiting)
     uint32_t now = millis();
 
-    // Zmiana katalogu / aktywnego (GUI, sync) → heartbeat zaraz
+    // Catalog / active / mode change (GUI, sync) → heartbeat right away
     if (now - s_lastChangeCheckMs >= CHANGE_CHECK_MS) {
         s_lastChangeCheckMs = now;
         uint32_t hash = catalogHash();
@@ -757,14 +757,14 @@ void updateEspNow() {
     }
     if ((s_hbDueMs && (int32_t)(now - s_hbDueMs) >= 0) || now - s_lastHbMs >= HB_INTERVAL_MS) sendHeartbeat();
 
-    // Transfer: ponowienie porcji / następny z kolejki
+    // Transfer: chunk retry / next from the queue
     if (s_xfer.active && now - s_xfer.req_ms >= CHUNK_TIMEOUT_MS) {
         if (++s_xfer.retries > CHUNK_RETRIES) abortTransfer("timeout");
         else requestChunk();
     }
     startNextFetch();
 
-    // „Ustaw na wszystkich” — ponawianie do ACK
+    // "Set on all lamps" — retry until ACK
     for (auto& a : s_act) {
         if (!a.used || now - a.last_ms < ACT_RETRY_MS) continue;
         if (a.tries >= ACT_RETRIES) {
@@ -793,7 +793,7 @@ void updateEspNow() {
         m.tries++;
     }
 
-    // Zapominanie lamp milczących od godziny
+    // Forget lamps silent for an hour
     for (auto& p : s_peers) {
         if (p.used && now - p.last_seen_ms > PEER_FORGET_MS) {
             esp_now_del_peer(p.mac);
@@ -865,7 +865,7 @@ uint8_t espnowActivateAll(uint64_t id) {
     for (auto& p : s_peers) {
         if (!peerOnline(p)) continue;
         ActCmd* slot = nullptr;
-        for (auto& a : s_act) if (a.used && macEq(a.mac, p.mac)) { slot = &a; break; }   // nowsze zastępuje
+        for (auto& a : s_act) if (a.used && macEq(a.mac, p.mac)) { slot = &a; break; }   // newer supersedes
         if (!slot) for (auto& a : s_act) if (!a.used) { slot = &a; break; }
         if (!slot) continue;
         slot->used = true;
@@ -873,7 +873,7 @@ uint8_t espnowActivateAll(uint64_t id) {
         slot->id = id;
         slot->cmd_id = s_nextCmdId++ ^ (s_bootId & 0xFFFF0000);
         slot->tries = 0;
-        slot->last_ms = millis() - ACT_RETRY_MS;   // wysyłka w najbliższym updateEspNow()
+        slot->last_ms = millis() - ACT_RETRY_MS;   // sent on the next updateEspNow()
         n++;
     }
     return n;
