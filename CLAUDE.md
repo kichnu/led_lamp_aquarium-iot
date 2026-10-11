@@ -10,7 +10,7 @@ drivers) + PWM fan, DS3231 RTC, I2C FRAM 32 KB, a per-channel daily light curve 
 web GUI with a curve editor, later ESP-NOW sync between 2–3 lamps.
 
 **Status: stage 1 implemented, not yet tested on hardware** (backend, GUI with editor, OTA). Stage 2 (ESP-NOW sync)
-implemented 2026-10-10, works on both lamps.
+implemented 2026-10-10, works on both lamps; mode sync added 2026-10-11, not yet tested on hardware.
 
 ## Repository Layout
 
@@ -74,6 +74,8 @@ Provisioning: hold GPIO10 button 5 s at boot → AP "RL90-LAMP-SETUP" / "setup12
 - Program values v = % of channel power (linear with duty, γ = 1). Factory program id `0x524C393046414354`.
 - Fan: 500 Hz, feedforward P = Σ power_frac × actual duty, every ~30 s fan PWM = P (45 % → 45 %),
   hysteresis ON ≥ 20 % / OFF < 18 % (fan_min_pct / fan_off_pct), no sensor. power_frac non-additive (shared LEDs), editable in hidden GUI settings.
-- LED PWM 500 Hz (`#define`), common ramp 10 s (3–30 s, GUI) — decided 2026-10-10: fixed 5 s in code, not yet implemented, program list sorted alphabetically.
+- LED PWM 500 Hz (`#define`), common ramp fixed 5 s in code (`RAMP_MS`, no GUI setting), program list sorted alphabetically.
+- Mode switches (Night/Test/Auto) and live Test Light values sync to all lamps online via ESP-NOW (last command
+  wins, session key = clock + MAC); settings incl. Night preset stay local.
 - Time: RTC in UTC, curves in local time (`POLAND_TZ`), program follows the clock across DST.
 - POST handlers use `application/x-www-form-urlencoded` (ESPAsyncWebServer `hasParam(name, true)`), never JSON.

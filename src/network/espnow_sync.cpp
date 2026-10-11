@@ -33,6 +33,8 @@
 #define FETCH_QUEUE_LEN     FRAM_PROGRAM_SLOTS
 #define ACT_RETRY_MS        500
 #define ACT_RETRIES         6
+#define MODE_RETRY_MS       250
+#define MODE_RETRIES        8
 #define TIME_SET_MIN_MS     600000UL    // korekta czasu z innej lampy najwyżej co 10 min
 #define TIME_SET_TOL_S      2
 #define TIME_VALID_MIN      1700000000UL
@@ -45,6 +47,8 @@ enum FrameType : uint8_t {
     FT_PROG_DATA,       // porcja programu (total = 0: brak programu)
     FT_ACTIVATE,        // „ustaw na wszystkich”
     FT_ACK,             // potwierdzenie FT_ACTIVATE
+    FT_MODE,            // mode switch / live Test Light values (full state in every frame)
+    FT_MODE_ACK,        // ack of FT_MODE with ack = 1
 };
 
 enum AckStatus : uint8_t { ACK_ACTIVATED = 0, ACK_FETCHING, ACK_REJECTED };
@@ -70,6 +74,7 @@ struct HbBody {
     uint8_t  time_q;
     uint8_t  flags;             // bit0: aktywny osierocony
     char     fw[12];
+    uint32_t mode_clock;        // current mode session key — a rebooted lamp catches up its clock
 };
 struct ListBody {
     uint8_t  kind;
@@ -97,6 +102,19 @@ struct ActivateBody {
 struct AckBody {
     uint32_t cmd_id;
     uint8_t  status;
+};
+// Mode session = (clock, origin MAC). Higher key wins on every lamp (last command wins, same order
+// everywhere); clock = max(UTC, highest seen + 1). seq orders value updates within one session.
+struct ModeBody {
+    uint32_t clock;
+    uint32_t seq;
+    uint8_t  mode;              // LampMode
+    uint8_t  ack;               // 1 = reply with FT_MODE_ACK (mode switch, final slider value)
+    uint16_t v[NUM_CHANNELS];   // Test Light values, hundredths of %
+};
+struct ModeAckBody {
+    uint32_t clock;
+    uint32_t seq;
 };
 #pragma pack(pop)
 
@@ -126,6 +144,14 @@ struct Peer {
 struct FetchItem {
     uint64_t id;
     uint8_t  mac[6];
+};
+
+struct ModeCmd {
+    bool     used;
+    uint8_t  mac[6];
+    ModeBody body;
+    uint32_t last_ms;
+    uint8_t  tries;
 };
 
 struct ActCmd {
@@ -180,6 +206,16 @@ static uint8_t  s_txBlob[PROGRAM_BLOB_MAX];
 
 static ActCmd   s_act[ESPNOW_MAX_PEERS];
 static uint32_t s_nextCmdId = 1;
+
+static uint8_t  s_selfMac[6];
+static struct {
+    uint32_t clock;
+    uint8_t  origin[6];
+    uint32_t seq;
+} s_sess;                                // current mode session (local or from another lamp)
+static uint32_t s_clockSeen = 0;
+static ModeCmd  s_modeCmd[ESPNOW_MAX_PEERS];
+static uint8_t  s_lastMode = MODE_PROGRAM;
 
 // ===============================
 // Pomocnicze
@@ -282,6 +318,7 @@ static void sendHeartbeat() {
     LampStatus st;
     getLampStatus(st);
     b.mode = st.mode;
+    b.mode_clock = s_sess.clock;
     b.time_q = getTimeQuality();
     b.utc = isTimeValid() ? (uint32_t)time(nullptr) : 0;
     strncpy(b.fw, FW_VERSION, sizeof(b.fw) - 1);
@@ -455,6 +492,7 @@ static void onHeartbeat(Peer& p, const HbBody& b) {
     p.hb.active_name[PROGRAM_NAME_LEN - 1] = '\0';
     p.hb.fw[sizeof(p.hb.fw) - 1] = '\0';
     p.have_hb = true;
+    if (b.mode_clock > s_clockSeen) s_clockSeen = b.mode_clock;
     if (first) {
         LOG_INFO("ESP-NOW: lampa %s (%s), aktywny: %s", p.hb.name, IPAddress(b.ip).toString().c_str(), p.hb.active_name);
         scheduleHeartbeat();   // niech nowa lampa od razu zobaczy nas
@@ -536,6 +574,49 @@ static void onAck(const Peer& p, const AckBody& b) {
     }
 }
 
+// ===============================
+// Mode sync (Night / Test / Auto on all lamps)
+// ===============================
+
+static int cmpSessKey(uint32_t clock, const uint8_t* mac) {
+    if (clock != s_sess.clock) return clock > s_sess.clock ? 1 : -1;
+    return memcmp(mac, s_sess.origin, 6);
+}
+
+static void applyMode(const ModeBody& b) {
+    LampStatus st;
+    getLampStatus(st);
+    LampMode m = (LampMode)b.mode;
+    if (m != st.mode) {
+        if (m == MODE_PROGRAM) exitManualMode();
+        else enterManualMode(m);           // Night = this lamp's own preset
+    }
+    if (m == MODE_TEST) setManualValues(b.v);
+}
+
+static void onMode(const Peer& p, const ModeBody& b) {
+    if (b.mode > MODE_NIGHT) return;
+    if (b.clock > s_clockSeen) s_clockSeen = b.clock;
+    int c = cmpSessKey(b.clock, p.mac);
+    // Older session (late retry, command superseded on this lamp) or stale update → ACK only
+    if (c > 0 || (c == 0 && b.seq > s_sess.seq)) {
+        s_sess.clock = b.clock;
+        memcpy(s_sess.origin, p.mac, 6);
+        s_sess.seq = b.seq;
+        applyMode(b);
+        if (c > 0) LOG_INFO("ESP-NOW: mode %s from %s", lampModeStr((LampMode)b.mode), p.have_hb ? p.hb.name : "?");
+    }
+    if (b.ack) {
+        ModeAckBody a = { b.clock, b.seq };
+        sendFrame(p.mac, FT_MODE_ACK, &a, sizeof(a));
+    }
+}
+
+static void onModeAck(const Peer& p, const ModeAckBody& b) {
+    for (auto& m : s_modeCmd)
+        if (m.used && macEq(m.mac, p.mac) && m.body.clock == b.clock && m.body.seq == b.seq) m.used = false;
+}
+
 static void handleFrame(const RxItem& it) {
     if (it.len < sizeof(FrameHdr) + TAG_LEN) { s_rxBad++; return; }
     size_t n = it.len - TAG_LEN;
@@ -558,7 +639,8 @@ static void handleFrame(const RxItem& it) {
     size_t blen = n - sizeof(h);
     switch (h.type) {
         case FT_HB:
-            if (blen >= sizeof(HbBody)) { HbBody b; memcpy(&b, body, sizeof(b)); onHeartbeat(*p, b); }
+            // Older firmware sends HB without mode_clock — accept (field = 0) so lamps see each other during OTA rollout
+            if (blen >= offsetof(HbBody, mode_clock)) { HbBody b = {}; memcpy(&b, body, min(blen, sizeof(b))); onHeartbeat(*p, b); }
             break;
         case FT_LIST_REQ:
             sendLists(p->mac);
@@ -577,6 +659,12 @@ static void handleFrame(const RxItem& it) {
             break;
         case FT_ACK:
             if (blen >= sizeof(AckBody)) { AckBody b; memcpy(&b, body, sizeof(b)); onAck(*p, b); }
+            break;
+        case FT_MODE:
+            if (blen >= sizeof(ModeBody)) { ModeBody b; memcpy(&b, body, sizeof(b)); onMode(*p, b); }
+            break;
+        case FT_MODE_ACK:
+            if (blen >= sizeof(ModeAckBody)) { ModeAckBody b; memcpy(&b, body, sizeof(b)); onModeAck(*p, b); }
             break;
         default:
             break;
@@ -635,6 +723,7 @@ void initEspNow() {
     info.encrypt = false;
     esp_now_add_peer(&info);
 
+    WiFi.macAddress(s_selfMac);
     s_bootId = esp_random();
     s_enabled = true;
     LOG_INFO("ESP-NOW gotowy (MAC %s)", WiFi.macAddress().c_str());
@@ -656,10 +745,13 @@ void updateEspNow() {
         uint32_t hash = catalogHash();
         uint64_t act = activeProgram().id;
         bool orphan = activeIsOrphan();
-        if (hash != s_lastHash || act != s_lastActiveId || orphan != s_lastOrphan) {
+        LampStatus st;
+        getLampStatus(st);
+        if (hash != s_lastHash || act != s_lastActiveId || orphan != s_lastOrphan || st.mode != s_lastMode) {
             s_lastHash = hash;
             s_lastActiveId = act;
             s_lastOrphan = orphan;
+            s_lastMode = st.mode;
             scheduleHeartbeat();
         }
     }
@@ -685,6 +777,20 @@ void updateEspNow() {
         sendFrame(a.mac, FT_ACTIVATE, &b, sizeof(b));
         a.last_ms = now;
         a.tries++;
+    }
+
+    // Mode sync — retry until ACK
+    for (auto& m : s_modeCmd) {
+        if (!m.used || now - m.last_ms < MODE_RETRY_MS) continue;
+        if (m.tries >= MODE_RETRIES) {
+            m.used = false;
+            Peer* p = findPeer(m.mac);
+            LOG_WARNING("ESP-NOW: no mode ack from %s", p ? p->hb.name : "?");
+            continue;
+        }
+        sendFrame(m.mac, FT_MODE, &m.body, sizeof(m.body));
+        m.last_ms = now;
+        m.tries++;
     }
 
     // Zapominanie lamp milczących od godziny
@@ -768,6 +874,53 @@ uint8_t espnowActivateAll(uint64_t id) {
         slot->cmd_id = s_nextCmdId++ ^ (s_bootId & 0xFFFF0000);
         slot->tries = 0;
         slot->last_ms = millis() - ACT_RETRY_MS;   // wysyłka w najbliższym updateEspNow()
+        n++;
+    }
+    return n;
+}
+
+uint8_t espnowModeChanged(bool newSession, bool final) {
+    if (!s_enabled) return 0;
+    LampLock lock;
+    if (newSession || !macEq(s_sess.origin, s_selfMac)) {
+        uint32_t clk = s_clockSeen + 1;
+        if (isTimeValid() && (uint32_t)time(nullptr) > clk) clk = (uint32_t)time(nullptr);
+        s_clockSeen = clk;
+        s_sess.clock = clk;
+        memcpy(s_sess.origin, s_selfMac, 6);
+        s_sess.seq = 0;
+        final = true;                      // session start always acknowledged
+    } else {
+        s_sess.seq++;
+    }
+
+    ModeBody b;
+    memset(&b, 0, sizeof(b));
+    b.clock = s_sess.clock;
+    b.seq = s_sess.seq;
+    LampStatus st;
+    getLampStatus(st);
+    b.mode = st.mode;
+    getManualValues(b.v);
+
+    if (!final) {                          // intermediate slider value: one broadcast, no ACK
+        sendFrame(BROADCAST, FT_MODE, &b, sizeof(b));
+        return 0;
+    }
+    b.ack = 1;
+    uint8_t n = 0;
+    for (auto& p : s_peers) {
+        if (!peerOnline(p)) continue;
+        ModeCmd* slot = nullptr;
+        for (auto& m : s_modeCmd) if (m.used && macEq(m.mac, p.mac)) { slot = &m; break; }   // newer supersedes
+        if (!slot) for (auto& m : s_modeCmd) if (!m.used) { slot = &m; break; }
+        if (!slot) continue;
+        slot->used = true;
+        memcpy(slot->mac, p.mac, 6);
+        slot->body = b;
+        slot->tries = 1;
+        slot->last_ms = millis();
+        sendFrame(p.mac, FT_MODE, &b, sizeof(b));   // now, not on the next loop() — lamps switch together
         n++;
     }
     return n;

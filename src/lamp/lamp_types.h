@@ -20,9 +20,7 @@
 #define PWM_RES_BITS        14
 #define PWM_MAX_DUTY        (1u << PWM_RES_BITS)   // 16384 = 100 %
 
-#define RAMP_S_DEFAULT      10
-#define RAMP_S_MIN          3
-#define RAMP_S_MAX          30
+#define RAMP_S_DEFAULT      10          // FRAM default only — ramp is fixed in light_engine (RAMP_MS)
 #define FAN_ON_PCT_DEFAULT  20
 #define FAN_OFF_PCT_DEFAULT 18
 #define FAN_UPDATE_MS       30000
@@ -57,7 +55,7 @@ struct SystemState {            // 64 B
 
 struct LampConfig {             // 128 B
     uint32_t magic;
-    uint16_t ramp_s;              // wspólna rampa, 3–30 s
+    uint16_t ramp_s;              // unused since 2026-10-10 (fixed ramp in code), layout unchanged
     uint8_t  fan_on_pct;          // start wentylatora przy P ≥ (domyślnie 20)
     uint8_t  fan_off_pct;         // stop przy P < (domyślnie 18)
     uint16_t night_preset[NUM_CHANNELS];  // setne %, start suwaków trybu nocnego

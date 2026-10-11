@@ -108,7 +108,7 @@ i `CURVE_EDITOR_IMPLEMENTATION.md`.
   włączony → stop przy P < 18 %. Bez kick-startu.
 - Tryb testowy: start od 50 %, bez timeoutu. Tryb nocny: preset z FRAM, tylko ręcznie. Jedna wspólna rampa dla
   przełączeń trybów i programów. ~~domyślnie 10 s, zakres 3–30 s w GUI (`ramp_s` w FRAM)~~ → od 2026-10-10 stała
-  5 s w kodzie, bez ustawienia w GUI (patrz „Synchronizacja trybów”; jeszcze niezaimplementowane).
+  5 s w kodzie (`RAMP_MS`), bez ustawienia w GUI (patrz „Synchronizacja trybów”).
 - GUI trybów (2026-09-26): przełącznik Auto Mode / Service Mode (wzorzec z dolewki) w karcie statusu; Service Mode
   to stan samego GUI — odblokowuje Night Light / Test Light, lampa dalej jedzie programem do wyboru jednego z nich;
   powrót do Auto = `manual-exit`. Test Light: słupki kanałów w karcie statusu stają się suwakami (kreska = wartość
@@ -123,7 +123,7 @@ i `CURVE_EDITOR_IMPLEMENTATION.md`.
 - „Ustaw na wszystkich” działa od razu: każda lampa (po pobraniu brakującego programu) przełącza się zwykłą
   rampą, bez potwierdzania na pozostałych lampach.
 
-### Synchronizacja trybów (2026-10-10) — do implementacji później
+### Synchronizacja trybów (2026-10-10, zaimplementowane 2026-10-11, nietestowane na sprzęcie)
 Cel: z dashboardu VPS jednej lampy obsługiwać wszystkie.
 - Synchronizowane jest przełączanie trybów: Night Light, Test Light i powrót do Auto — zawsze na wszystkich
   lampach online, bez wyboru „This lamp / All lamps”.
@@ -139,6 +139,25 @@ Cel: z dashboardu VPS jednej lampy obsługiwać wszystkie.
   światła 100 ms — różnica między lampami ~5–15 ms zamiast do ~110 ms.
 - Rozjazd trybów (np. lampa była offline przy poleceniu) widoczny w karcie Lamps; wyrównanie ręcznym przyciskiem
   jak „Apply active program to all lamps”, bez automatycznego wchodzenia w Night po powrocie lampy.
+- Ustalone 2026-10-11:
+  - wejście w Test Light z lampy A: pozostałe lampy dostają wartości A (start 50 %, czyli to samo co lokalnie);
+  - kolizja poleceń z różnych lamp: wygrywa ostatnie. Sesja trybu = (zegar, MAC lampy, która ją zaczęła);
+    zegar = max(UTC, najwyższy widziany + 1), remis rozstrzyga MAC — ta sama kolejność na każdej lampie.
+    Nowa sesja unieważnia spóźnione ramki suwaków starej; ruszenie suwaka na lampie B w sesji zaczętej na A
+    otwiera nową sesję B;
+  - tryb nie przeżywa restartu/zaniku zasilania — lampa wraca w Auto, rozjazd widać w karcie Lamps;
+  - GUI lampy B po zmianie trybu z innej lampy sam przełącza przyciski Auto/Night/Test i suwaki
+    (z `/api/status`).
+- Implementacja: ramki `FT_MODE` (pełny stan: tryb + wartości Test Light, `seq` w sesji) i `FT_MODE_ACK`.
+  Przełączenie trybu i puszczenie suwaka: unicast do każdej lampy online, ponawianie co 250 ms do 8 razy;
+  wartości w trakcie przeciągania: jeden broadcast bez ACK, GUI wysyła najwyżej co 100 ms. Ramki wysyłane od
+  razu z handlera HTTP (nie w następnym obiegu `loop()`). `POST /api/mode-all` + przycisk „Apply mode to all
+  lamps” (gdy któraś lampa online ma inny tryb). `manual-set` z `mode=test` = suwak (synchronizowany, 409 gdy
+  lampa nie jest już w Test Light); bez `mode` = preset nocny z Settings, tylko lokalnie. Heartbeat niesie
+  zegar bieżącej sesji (`mode_clock`, na końcu ramki — starszy firmware jest akceptowany) i jego zmiana trybu
+  wysyła heartbeat od razu.
+  - Konsekwencja: lampa, która wróciła online, nie wchodzi w Night/Test sama, ale dołączy do Test Light,
+    gdy ktoś ruszy suwakiem (ramka broadcast niesie pełny stan i nowszą sesję).
 
 ---
 

@@ -11,6 +11,7 @@
 #define RESTART_WINDOW_END_MIN  60              // okno 00:00–01:00 lokalnie
 #define RESTART_MIN_UPTIME_MS   (30UL * 60UL * 1000UL)
 #define TEST_START_V            5000            // 50 %
+#define RAMP_MS                 5000            // fixed: group transitions take the same time on every lamp
 
 static LampMode s_mode = MODE_PROGRAM;
 static uint16_t s_manual[NUM_CHANNELS] = { 0 };
@@ -157,9 +158,9 @@ void updateLightEngine() {
     computeTargets();
 
     if (s_rampActive) {
-        uint32_t rampMs = (uint32_t)lampConfig().ramp_s * 1000UL;
+        const uint32_t rampMs = RAMP_MS;
         uint32_t el = millis() - s_rampStartMs;
-        if (el >= rampMs || rampMs == 0) {
+        if (el >= rampMs) {
             s_rampActive = false;
             for (int c = 0; c < NUM_CHANNELS; c++) s_out[c] = s_target[c];
         } else {
@@ -215,6 +216,10 @@ void setManualValues(const uint16_t v[NUM_CHANNELS]) {
     LampLock lock;
     if (s_mode == MODE_PROGRAM) return;
     for (int c = 0; c < NUM_CHANNELS; c++) s_manual[c] = v[c] > V_MAX ? V_MAX : v[c];
+    // Apply now instead of on the next 100 ms tick — keeps lamps within a few ms in live Test Light sync
+    if (s_rampActive) return;
+    for (int c = 0; c < NUM_CHANNELS; c++) s_out[c] = s_target[c] = s_manual[c];
+    applyOutputs();
 }
 
 void getManualValues(uint16_t v[NUM_CHANNELS]) {

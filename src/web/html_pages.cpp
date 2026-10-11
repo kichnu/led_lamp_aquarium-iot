@@ -296,6 +296,7 @@ static const char DASHBOARD_HTML[] PROGMEM = R"rawliteral(
   <div class="prog-list" id="groupList"></div>
   <div class="btn-row" style="margin-top:10px;">
     <button class="primary" id="btnAllActive" style="display:none;">Apply active program to all lamps</button>
+    <button class="primary" id="btnAllMode" style="display:none;">Apply mode to all lamps</button>
   </div>
   <div class="prog-meta" id="groupMeta"></div>
 </div>
@@ -305,7 +306,6 @@ static const char DASHBOARD_HTML[] PROGMEM = R"rawliteral(
 <div class="card" id="settingsPanel" style="display:none;">
   <div class="settings-title">Lamp</div>
   <div class="settings-grid">
-    <label class="settings-field">Ramp time [s]<input type="number" step="1" id="ramp_s"></label>
     <label class="settings-field">Fan ON at power ≥ [%]<input type="number" step="1" min="0" max="100" id="fan_on_pct"></label>
     <label class="settings-field">Fan OFF at power &lt; [%]<input type="number" step="1" min="0" max="100" id="fan_off_pct"></label>
   </div>
@@ -466,7 +466,7 @@ async function refresh() {
   if (s.mode !== manualMode) setManualUI(s.mode, s.manual);
   // W Test Light lokalne wartości zadane są ważniejsze od odczytu, dopóki trwa przeciąganie
   // albo czeka wysyłka — inaczej odpytywanie cofałoby kreskę pod palcem
-  else if (s.mode === 'test' && dragCh < 0 && !manualTimer) { manualValues = s.manual.slice(); drawKnobs(); }
+  else if (s.mode === 'test' && dragCh < 0 && !manualTimer && !manualPending) { manualValues = s.manual.slice(); drawKnobs(); }
   s.channels.forEach((c, i) => {
     if (i !== dragCh) $('bar' + i).style.height = (c.out / 100) + '%';
     if (s.mode !== 'test') $('val' + i).textContent = pct(c.out) + '%';
@@ -600,6 +600,7 @@ async function del(p) {
 let group = null, groupSig = '';
 const onlinePeers = () => group ? group.lamps.filter(l => l.online) : [];
 const TIME_Q = ['no time', 'RTC', 'NTP'];
+const MODE_LABEL = { program: '', test: ' · Test Light', night: ' · Night Light' };
 
 // sync: null = ta lampa (bez ikony), true = ✓, false = !; info → podpowiedź (IP, czas, FW, stan)
 function lampRow(name, self, sync, info, prog) {
@@ -635,9 +636,9 @@ async function loadGroup() {
   const st = lastStatus;
   const syncing = g.self.fetching || g.self.fetch_queue;
   list.appendChild(lampRow(g.self.name, true, null, 'This lamp' + (syncing ? ' · syncing' : ''),
-    st ? st.active_name : ''));
+    st ? st.active_name + MODE_LABEL[st.mode] : ''));
   g.lamps.forEach(l => {
-    const prog = l.active_name + (l.active_orphan ? ' (orphan)' : '') + (l.mode !== 'program' ? ' · ' + l.mode : '');
+    const prog = l.active_name + (l.active_orphan ? ' (orphan)' : '') + (MODE_LABEL[l.mode] || '');
     const state = !l.online ? 'offline, last seen ' + Math.round(l.last_seen_s / 60) + ' min ago'
                             : (l.in_sync ? 'in sync' : 'syncing');
     list.appendChild(lampRow(l.name, false, l.online && l.in_sync,
@@ -647,6 +648,9 @@ async function loadGroup() {
   const curId = lastStatus ? lastStatus.active_id : activeId;
   const differ = onlinePeers().some(l => l.active_id !== curId);
   $('btnAllActive').style.display = differ ? '' : 'none';
+  // Mode mismatch (lamp was offline during a switch) — aligned only by hand, never automatically
+  const modeDiffer = st && onlinePeers().some(l => l.mode !== st.mode);
+  $('btnAllMode').style.display = modeDiffer ? '' : 'none';
   $('groupMeta').textContent = g.self.enabled
     ? 'ESP-NOW ch ' + g.self.channel + ' · ' + g.self.mac + ' · rx ' + g.self.rx_ok + ' (rejected ' + g.self.rx_bad + ') · tx fail ' + g.self.tx_fail
     : 'ESP-NOW disabled (no WiFi password)';
@@ -659,6 +663,16 @@ async function loadGroup() {
 $('btnAllActive').onclick = () => {
   const name = lastStatus ? lastStatus.active_name : '';
   showConfirm('Apply to all lamps', '"' + name + '" will become active on all lamps online.', 'info', () => activateAll(lastStatus ? lastStatus.active_id : activeId, name));
+};
+
+const MODE_NAME = { program: 'Auto Mode', test: 'Test Light', night: 'Night Light' };
+$('btnAllMode').onclick = () => {
+  const mode = lastStatus ? lastStatus.mode : 'program';
+  showConfirm('Apply mode to all lamps', MODE_NAME[mode] + ' will be set on all lamps online' +
+    (mode === 'night' ? ' (each with its own preset).' : '.'), 'info', async () => {
+    try { await apiPost('api/mode-all'); setTimeout(loadGroup, 1000); }
+    catch (e) { showAlert('Error', e.message, 'err'); }
+  });
 };
 
 // ── Edytor (port docs/curve_editor_linear.html) ──────────────────────────
@@ -994,10 +1008,16 @@ function drawKnobs() {
   });
 }
 
-function sendManual() {
+// Live sync to other lamps: during drag at most every SLIDER_SEND_MS (no ACK), on release the final value (ACK).
+// Errors ignored — 409 = lamp left Test Light meanwhile (e.g. Night from another lamp); refresh() shows the state.
+const SLIDER_SEND_MS = 100;
+let manualPending = 0;   // requests in flight — status read meanwhile may still show older values
+function sendManual(final) {
   manualTimer = null;
-  apiPost('api/manual-set', { ch_a: manualValues[0], ch_b: manualValues[1], ch_c: manualValues[2], ch_d: manualValues[3] })
-    .catch(e => showAlert('Error', e.message, 'err'));
+  manualPending++;
+  const body = { mode: 'test', ch_a: manualValues[0], ch_b: manualValues[1], ch_c: manualValues[2], ch_d: manualValues[3] };
+  if (final) body.final = 1;
+  apiPost('api/manual-set', body).catch(() => {}).finally(() => { manualPending--; });
 }
 
 (function bindSlots() {
@@ -1008,8 +1028,7 @@ function sendManual() {
     manualValues[i] = v;
     $('bar' + i).style.height = (v / 100) + '%';   // bez rampy w trybie ręcznym — wyjście idzie za kreską
     drawKnobs();
-    clearTimeout(manualTimer);
-    manualTimer = setTimeout(sendManual, 150);
+    if (!manualTimer) manualTimer = setTimeout(() => sendManual(false), SLIDER_SEND_MS);
   };
   CH.forEach((c, i) => {
     const slot = $('slot' + i);
@@ -1022,7 +1041,13 @@ function sendManual() {
       e.preventDefault();
     });
     slot.addEventListener('pointermove', e => { if (dragCh === i) setFromY(i, e.clientY); });
-    const end = () => { if (dragCh === i) { dragCh = -1; $('chBars').classList.remove('dragging'); } };
+    const end = () => {
+      if (dragCh !== i) return;
+      dragCh = -1;
+      $('chBars').classList.remove('dragging');
+      clearTimeout(manualTimer);
+      sendManual(true);
+    };
     slot.addEventListener('pointerup', end);
     slot.addEventListener('pointercancel', end);
   });
@@ -1072,7 +1097,6 @@ $('btnMode').onclick = async () => {
 
 async function loadSettings() {
   const j = await apiGet('api/config');
-  $('ramp_s').value = j.ramp_s; $('ramp_s').min = j.ramp_min; $('ramp_s').max = j.ramp_max;
   $('fan_on_pct').value = j.fan_on_pct;
   $('fan_off_pct').value = j.fan_off_pct;
   j.night.forEach((v, i) => { $('nt' + i).value = (v / 100).toFixed(2); });
@@ -1092,7 +1116,7 @@ function toggleSettings() {
 $('settingsBtn').onclick = toggleSettings;
 $('btnCancelSettings').onclick = toggleSettings;
 $('btnSaveSettings').onclick = async () => {
-  const body = { ramp_s: $('ramp_s').value, fan_on_pct: $('fan_on_pct').value, fan_off_pct: $('fan_off_pct').value };
+  const body = { fan_on_pct: $('fan_on_pct').value, fan_off_pct: $('fan_off_pct').value };
   ['a', 'b', 'c', 'd'].forEach((k, i) => {
     body['pf_' + k] = Math.round(parseFloat($('pf' + i).value) * 100);
     body['gamma_' + k] = $('ga' + i).value;

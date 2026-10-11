@@ -35,7 +35,7 @@ const char* lampModeStr(LampMode m);
 
 // Tryb ręczny: suwaki startują od 50 % (test) albo presetu z FRAM (nocny), z rampą
 void enterManualMode(LampMode m);
-void setManualValues(const uint16_t v[NUM_CHANNELS]);   // live, bez rampy
+void setManualValues(const uint16_t v[NUM_CHANNELS]);   // live, no ramp, applied immediately
 void exitManualMode();                                   // powrót do programu, z rampą
 void getManualValues(uint16_t v[NUM_CHANNELS]);
 

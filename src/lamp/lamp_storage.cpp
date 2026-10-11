@@ -143,8 +143,8 @@ bool initLampStorage(bool& blankFram) {
         loadOrDefaultAll(false);
     }
 
-    LOG_INFO("Lamp storage OK: ramp=%us fan=%u/%u%% tombstones=%u",
-             s_lamp.ramp_s, s_lamp.fan_on_pct, s_lamp.fan_off_pct, s_tombMeta.count);
+    LOG_INFO("Lamp storage OK: fan=%u/%u%% tombstones=%u",
+             s_lamp.fan_on_pct, s_lamp.fan_off_pct, s_tombMeta.count);
     return true;
 }
 

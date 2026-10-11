@@ -57,4 +57,10 @@ bool espnowActiveOnPeer(uint64_t id, char* name, size_t nameLen);
 // Lokalną aktywację robi wywołujący. Zwraca liczbę lamp, do których poszło polecenie.
 uint8_t espnowActivateAll(uint64_t id);
 
+// Mode sync: call after a local change of mode / Test Light values (light engine already updated).
+// Sends the current mode (+ Test Light values) to all lamps online; Night uses each lamp's own preset.
+// newSession: mode switch or "apply mode to all"; final: last slider value. Both → unicast with ACK
+// and retries, otherwise one broadcast without ACK. Returns the number of lamps sent with ACK.
+uint8_t espnowModeChanged(bool newSession, bool final);
+
 #endif

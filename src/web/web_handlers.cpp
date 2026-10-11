@@ -337,16 +337,27 @@ static void sendManualValues(AsyncWebServerRequest* request) {
     sendJson(request, doc);
 }
 
+// Mode switches go to all lamps online (USTALENIA.md "Synchronizacja trybów"); settings stay local
 static void handleManualEnter(AsyncWebServerRequest* request) {
     String mode;
     if (!postParam(request, "mode", mode)) { sendError(request, 400, "missing mode"); return; }
+    LampLock lock;   // local switch + frames as one step against ESP-NOW frames handled in loop()
     if (mode == "test") enterManualMode(MODE_TEST);
     else if (mode == "night") enterManualMode(MODE_NIGHT);
     else { sendError(request, 400, "mode: test|night"); return; }
+    espnowModeChanged(true, true);
     sendManualValues(request);
 }
 
+// mode=test: Test Light slider — synced live (final=1 on release → ACK); refused when the lamp has left
+// Test Light meanwhile (e.g. Night from another lamp). Without mode: Night preset from Settings — local only.
 static void handleManualSet(AsyncWebServerRequest* request) {
+    LampLock lock;
+    String mode;
+    bool slider = postParam(request, "mode", mode) && mode == "test";
+    LampStatus st;
+    getLampStatus(st);
+    if (slider && st.mode != MODE_TEST) { sendError(request, 409, "not in test mode"); return; }
     uint16_t v[NUM_CHANNELS];
     getManualValues(v);
     for (int c = 0; c < NUM_CHANNELS; c++) {
@@ -357,12 +368,27 @@ static void handleManualSet(AsyncWebServerRequest* request) {
         }
     }
     setManualValues(v);
+    if (slider) {
+        String fin;
+        espnowModeChanged(false, postParam(request, "final", fin) && fin == "1");
+    }
     sendOk(request);
 }
 
 static void handleManualExit(AsyncWebServerRequest* request) {
+    LampLock lock;
     exitManualMode();
+    espnowModeChanged(true, true);
     sendOk(request);
+}
+
+// Align lamps that missed a mode switch (offline at the time) with this lamp's current mode
+static void handleModeAll(AsyncWebServerRequest* request) {
+    uint8_t n = espnowModeChanged(true, true);
+    JsonDocument doc;
+    doc["success"] = true;
+    doc["lamps"] = n;
+    sendJson(request, doc);
 }
 
 // ===============================
@@ -421,9 +447,6 @@ static void handleGetConfig(AsyncWebServerRequest* request) {
     JsonDocument doc;
     LampLock lock;
     const LampConfig& lc = lampConfig();
-    doc["ramp_s"]      = lc.ramp_s;
-    doc["ramp_min"]    = RAMP_S_MIN;
-    doc["ramp_max"]    = RAMP_S_MAX;
     doc["fan_on_pct"]  = lc.fan_on_pct;
     doc["fan_off_pct"] = lc.fan_off_pct;
     JsonArray night = doc["night"].to<JsonArray>();
@@ -453,11 +476,6 @@ static void handleSetConfig(AsyncWebServerRequest* request) {
     LampLock lock;
     LampConfig lc = lampConfig();
     String s;
-    if (postParam(request, "ramp_s", s)) {
-        long r = s.toInt();
-        if (r < RAMP_S_MIN || r > RAMP_S_MAX) { sendError(request, 400, "ramp_s 3-30"); return; }
-        lc.ramp_s = r;
-    }
     if (postParam(request, "fan_on_pct", s))  lc.fan_on_pct  = constrain(s.toInt(), 0, 100);
     if (postParam(request, "fan_off_pct", s)) lc.fan_off_pct = constrain(s.toInt(), 0, 100);
     if (lc.fan_off_pct > lc.fan_on_pct) { sendError(request, 400, "fan_off_pct must be <= fan_on_pct"); return; }
@@ -494,7 +512,7 @@ static void handleSetConfig(AsyncWebServerRequest* request) {
         ok &= saveChannelConfig(c);
     }
     if (!ok) { sendError(request, 500, "FRAM error"); return; }
-    LOG_INFO("Config zapisany: ramp=%us fan=%u/%u%%", lc.ramp_s, lc.fan_on_pct, lc.fan_off_pct);
+    LOG_INFO("Config saved: fan=%u/%u%%", lc.fan_on_pct, lc.fan_off_pct);
     sendOk(request);
 }
 
@@ -515,6 +533,7 @@ void registerLampHandlers(AsyncWebServer& server) {
     server.on("/api/manual-enter",     HTTP_POST, requireAuth(handleManualEnter));
     server.on("/api/manual-set",       HTTP_POST, requireAuth(handleManualSet));
     server.on("/api/manual-exit",      HTTP_POST, requireAuth(handleManualExit));
+    server.on("/api/mode-all",         HTTP_POST, requireAuth(handleModeAll));
     server.on("/api/config",           HTTP_GET,  requireAuth(handleGetConfig));
     server.on("/api/config",           HTTP_POST, requireAuth(handleSetConfig));
 }
