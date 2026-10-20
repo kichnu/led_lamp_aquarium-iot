@@ -1142,7 +1142,8 @@ $('btnSaveSettings').onclick = async () => {
 
 $('btnLogout').addEventListener('click', async () => {
   await fetch('api/logout', { method: 'POST' });
-  window.location.href = 'login';
+  // Behind the VPS proxy go back to the gateway dashboard, locally to the login page
+  window.location.href = window.location.pathname.indexOf('/device/') !== -1 ? '/dashboard' : 'login';
 });
 
 refresh().then(loadPrograms).then(loadGroup).catch(() => {});
