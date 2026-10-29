@@ -159,6 +159,43 @@ Cel: z dashboardu VPS jednej lampy obsługiwać wszystkie.
   - Konsekwencja: lampa, która wróciła online, nie wchodzi w Night/Test sama, ale dołączy do Test Light,
     gdy ktoś ruszy suwakiem (ramka broadcast niesie pełny stan i nowszą sesję).
 
+### Sekrety i awaria FRAM/RTC (2026-10-29)
+Reguły globalne: `~/.claude/CLAUDE.md` („Sekrety w kodzie”, „Krytyczne bloki sprzętowe”), stan zgodności w
+`~/dev-knowledge/iot-security/secrets-in-firmware.md` i `~/dev-knowledge/esp32/critical-hardware-alarm.md`.
+
+Przyczyna: lampa .6 wystartowała bez FRAM (badge „RAM ONLY”, restart nie pomógł). Log USB: `FRAM not found at
+0x50!` także po odzyskiwaniu magistrali; odczyt DS3231 przy starcie OK, ale zapis czasu (`rtc.adjust()` z NTP /
+od peera) kończy się NACK. Usterka sprzętowa (podejrzenie: zasilanie/masa FRAM, niezasilony układ obciąża I2C) —
+do pomiaru na lampie. Znaleziono: zimny lut na GND FRAM oraz rezystory 4,7 kΩ na SDA/SCL podłączone do GND
+zamiast do 3V3 (pull-down zamiast pull-up wg HANDOFF §11). Naprawione 2026-10-29 (lut + pull-upy na 3V3), lampa działa. Do sprawdzenia
+pull-upy w lampie .5. Program
+fabryczny z RAM, Wi-Fi z hardkodowanego fallbacku, więc lampa wyglądała na sprawną. ESP-NOW odrzucał każdy
+program („FRAM error”, `importProgramBlob()` → `!isFramInitialized()`), a „ustaw na wszystkich” wywołane z .6
+przestawiło .5 na program fabryczny.
+
+- **Hasło Wi-Fi w repo:** prawdziwe SSID/hasło było w `src/config/config.cpp` (fallback `credentials_manager`),
+  repo publiczne — usunięte z kodu 2026-10-29 (zostaje w historii git). Rotację hasła i ponowny provisioning obu lamp robi Krzysztof.
+  Po rotacji ESP-NOW (HMAC z hasła Wi-Fi) działa dopiero, gdy obie lampy mają nowe hasło.
+- **Plan „2b” — punkty 1–3 zaimplementowane 2026-10-29** (`scripts/wifi_secret.py`, `config.cpp` bez wartości,
+  pusty fallback = brak `WiFi.begin()`, `creds_fallback` w `/api/status` + napis w GUI); punkty 4–5 otwarte:
+  1. `scripts/ota_secret.py` (albo osobny `scripts/wifi_secret.py`) czyta `IOT_WIFI_FALLBACK_SSID` /
+     `IOT_WIFI_FALLBACK_PASSWORD` z `~/.secrets/iot.env` i generuje `$BUILD_DIR/generated/wifi_secret.h`
+     (zapis tylko przy zmianie, bez `-D` w `build_flags` — inaczej pełny rebuild).
+  2. `config.cpp`: `WIFI_SSID` / `WIFI_PASSWORD` z nagłówka; w repo żadnej wartości. Brak zmiennych → puste
+     stałe + ostrzeżenie przy buildzie (nie błąd); pusty fallback = brak Wi-Fi do provisioningu.
+  3. Użycie fallbacku = stan awaryjny: WARNING w logu + flaga w `/api/status` + badge w GUI.
+  4. Lampa bez FRAM nie wysyła „ustaw na wszystkich” (`FT_ACTIVATE`) ani swojego katalogu/tombstone przez
+     ESP-NOW; GUI blokuje „ustaw na wszystkich” z komunikatem o błędzie FRAM.
+  5. Brak FRAM przy starcie → ponowna próba `initFRAM()` w `loop()` (np. co 60 s), po sukcesie normalny init
+     biblioteki.
+
+  Punkty 4–5 wynikają z reguły „awaria widoczna i bez maskowania”, nie z samych sekretów — można je wdrożyć osobno.
+- **Wyjątek od reguły buzzera i krytycznego alarmu (obie lampy, biała i czarna):** lampa nie ma buzzera i go nie
+  dostaje. Awarię widać na lampie (świeci programem fabrycznym albo wcale) i w GUI: badge „RAM ONLY” / błąd FRAM/RTC
+  na pasku statusu, `fram_ok` / `rtc_ok` w `/api/status` (→ dashboard VPS). Uzasadnienie: lampa nie wykonuje
+  działań, które mogą zaszkodzić zwierzętom (w przeciwieństwie do dozownika czy grzałki), a brak FRAM degraduje ją
+  do programu fabrycznego.
+
 ---
 
 ## Do ustalenia przed kodowaniem szkieletu

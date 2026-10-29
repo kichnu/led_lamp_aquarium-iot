@@ -474,7 +474,7 @@ async function refresh() {
   const wi = $('wifiItem');
   wi.classList.toggle('wifi-on', s.wifi); wi.classList.toggle('wifi-off', !s.wifi);
   const sm = $('statusMain');
-  const warn = !s.fram_ok || !s.time_valid || s.rtc_battery;
+  const warn = !s.fram_ok || !s.time_valid || s.rtc_battery || s.creds_fallback;
   sm.className = 'status-main ' + (warn ? 'status-warn' : 'status-ok');
   const r = s.resets;
   $('diag').innerHTML =
@@ -484,6 +484,7 @@ async function refresh() {
     'Last reset: <b>' + s.reset_reason + '</b> · WDT ' + r.wdt + ' · panic ' + r.panic + ' · brownout ' + r.brownout + ' · other ' + r.other + '<br>' +
     'FRAM: <b>' + (s.fram_ok ? 'OK' : 'ERROR') + '</b> · RTC: <b>' + (s.rtc_ok ? 'OK' : 'ERROR') + '</b>' +
     (s.rtc_battery ? ' <span class="sub-danger">(battery?)</span>' : '') +
+    (s.creds_fallback ? ' · <span class="sub-danger">Credentials: FALLBACK (no FRAM credentials)</span>' : '') +
     ' · RSSI ' + s.rssi + ' dBm · ' + s.ip + ' · FW ' + s.fw;
   if (ed.open) drawCurve();
 }

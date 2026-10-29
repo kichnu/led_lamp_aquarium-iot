@@ -15,6 +15,7 @@
 #include "core/sys_info.h"
 #include "core/logging.h"
 #include "config/config.h"
+#include "config/credentials_manager.h"
 #include <ArduinoJson.h>
 #include <WiFi.h>
 
@@ -144,6 +145,7 @@ static void handleStatus(AsyncWebServerRequest* request) {
     doc["fram_ok"]      = isFramInitialized();
     doc["rtc_ok"]       = isRTCWorking();
     doc["rtc_battery"]  = isBatteryIssueDetected();
+    doc["creds_fallback"] = !areCredentialsLoaded();   // Wi-Fi from build-time fallback, web login blocked
     doc["wifi"]         = isWiFiConnected();
     doc["rssi"]         = WiFi.RSSI();
     doc["ip"]           = getLocalIP().toString();

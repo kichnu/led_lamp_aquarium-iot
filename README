@@ -79,6 +79,12 @@ The password variable follows the target IP: `--upload-port 192.168.10.6` reads 
 lamp needs its own entry in `~/.secrets/iot.env` (the same value is fine). A USB build uses
 `custom_ota_password_var` (`OTA_PASSWORD_192_168_10_5`).
 
+Optional fallback Wi-Fi, used only when FRAM holds no credentials (blank or failed FRAM), is read the same way
+(`scripts/wifi_secret.py` → generated `wifi_secret.h`) from `IOT_WIFI_FALLBACK_SSID` /
+`IOT_WIFI_FALLBACK_PASSWORD` in `~/.secrets/iot.env`. No credentials are stored in the repository; without these
+variables the firmware has no fallback and a lamp without FRAM credentials stays off Wi-Fi until provisioning.
+A lamp running on the fallback shows `Credentials: FALLBACK` in the GUI (`creds_fallback` in `/api/status`).
+
 The device listens on UDP 3232; after authentication it opens a TCP connection back to the computer on a fixed
 port 8266 (`--host_port`). The lamp sits in the isolated IoT VLAN (192.168.10.0/24), the computer in the
 LAN (192.168.2.10), and the router blocks IoT → LAN. Without an exception espota prints

@@ -16,8 +16,13 @@ void initWiFi() {
     const char* ssid = getWiFiSSID();
     const char* password = getWiFiPassword();
     
+    if (ssid[0] == '\0') {
+        // No FRAM credentials and no build-time fallback — STA mode stays for ESP-NOW
+        LOG_WARNING("WiFi: no credentials (FRAM empty, no fallback) — use provisioning");
+        return;
+    }
     LOG_INFO("Connecting to WiFi: %s", ssid);
-    LOG_INFO("Credentials source: %s", areCredentialsLoaded() ? "FRAM" : "Hardcoded fallback");
+    if (!areCredentialsLoaded()) LOG_WARNING("WiFi: using build-time FALLBACK credentials (no FRAM credentials)");
     
     // Bez czekania na połączenie (termostat czekał do 25 s) — lampa ma świecić wg
     // programu od razu po starcie, także bez sieci. Wynik logowany w updateWiFi().
@@ -33,7 +38,7 @@ void updateWiFi() {
         if (connected) LOG_INFO("WiFi connected - IP: %s", WiFi.localIP().toString().c_str());
         else LOG_WARNING("WiFi disconnected");
     }
-    if (!connected) {
+    if (!connected && getWiFiSSID()[0] != '\0') {
         unsigned long now = millis();
         if (now - lastReconnectAttempt > RECONNECT_INTERVAL) {
             LOG_WARNING("WiFi reconnecting...");

@@ -78,4 +78,9 @@ Provisioning: hold GPIO10 button 5 s at boot → AP "RL90-LAMP-SETUP" / "setup12
 - Mode switches (Night/Test/Auto) and live Test Light values sync to all lamps online via ESP-NOW (last command
   wins, session key = clock + MAC); settings incl. Night preset stay local.
 - Time: RTC in UTC, curves in local time (`POLAND_TZ`), program follows the clock across DST.
+- No buzzer / critical alarm (documented exception to the global rule, both lamps): FRAM/RTC failure is shown as a
+  GUI badge and `fram_ok`/`rtc_ok` in `/api/status`.
+- No credentials in the repo: optional fallback Wi-Fi comes from `~/.secrets/iot.env` (`IOT_WIFI_FALLBACK_SSID` /
+  `_PASSWORD`) via `scripts/wifi_secret.py`. Still open (USTALENIA plan 2b, points 4–5): no ESP-NOW broadcast and
+  FRAM re-init when FRAM is missing.
 - POST handlers use `application/x-www-form-urlencoded` (ESPAsyncWebServer `hasParam(name, true)`), never JSON.
