@@ -10,6 +10,7 @@
 # i każde kolejne OTA kończy się "Authentication Failed"); sam build = ostrzeżenie.
 
 import os
+import shlex
 
 Import("env")
 
@@ -49,4 +50,13 @@ if old != content:
 env.Append(CPPPATH=[gen_dir])
 
 if env.subst("$UPLOAD_PROTOCOL") == "espota" and password:
-    env.Append(UPLOAD_FLAGS=["--auth=" + password])
+    # Upload command runs through sh: quote it, or ";" "&" "|" split the command and sh prints the rest
+    # of the password in its "not found" error (home_display-iot, 2026-11-13)
+    env.Append(UPLOAD_FLAGS=[shlex.quote("--auth=" + password)])
+
+    # The platform adds espota --debug after pre-scripts; espota then prints its options Namespace
+    # including auth='<password>'. Strip it right before the upload runs.
+    def _no_espota_debug(source, target, env):
+        env.Replace(UPLOADERFLAGS=[f for f in env.get("UPLOADERFLAGS", []) if f != "--debug"])
+
+    env.AddPreAction("upload", _no_espota_debug)
