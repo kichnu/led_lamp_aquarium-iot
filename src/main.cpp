@@ -129,6 +129,18 @@ void loop() {
 
     updateEspNow();             // co obieg — odbiór z kolejki, heartbeat, transfery
 
+    // FRAM missing (boot or bus fault): retry every 60 s; on success restart for a clean init of the
+    // library and settings (live re-init of storage + engine is riskier than a restart)
+    static unsigned long lastFramRetry = 0;
+    if (!isFramInitialized() && now - lastFramRetry >= 60000UL) {
+        lastFramRetry = now;
+        if (initFRAM()) {
+            LOG_WARNING("FRAM back — restarting for a clean init");
+            delay(200);
+            restartWithLedsHeldLow();
+        }
+    }
+
     static unsigned long lastTick = 0;
     if (now - lastTick >= 100) {
         lastTick = now;

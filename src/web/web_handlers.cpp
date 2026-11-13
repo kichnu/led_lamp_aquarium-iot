@@ -276,9 +276,12 @@ static void handleActivateProgram(AsyncWebServerRequest* request) {
     sendOk(request);
 }
 
+static const char* FRAM_GROUP_ERR = "FRAM error: this lamp runs from RAM, set on all lamps is disabled";
+
 static void handleActivateAll(AsyncWebServerRequest* request) {
     uint64_t id;
     if (!idParam(request, id)) { sendError(request, 400, "missing id"); return; }
+    if (!isFramInitialized()) { sendError(request, 503, FRAM_GROUP_ERR); return; }
     if (activeProgram().id != id) {
         ProgramError e = activateProgram(id);
         if (e != PROG_OK) { sendError(request, e == PROG_ERR_NOT_FOUND ? 404 : 500, programErrorStr(e)); return; }
@@ -386,6 +389,7 @@ static void handleManualExit(AsyncWebServerRequest* request) {
 
 // Align lamps that missed a mode switch (offline at the time) with this lamp's current mode
 static void handleModeAll(AsyncWebServerRequest* request) {
+    if (!isFramInitialized()) { sendError(request, 503, FRAM_GROUP_ERR); return; }
     uint8_t n = espnowModeChanged(true, true);
     JsonDocument doc;
     doc["success"] = true;
@@ -419,6 +423,15 @@ static void handleGroup(AsyncWebServerRequest* request) {
     self["rx_ok"]   = es.rx_ok;
     self["rx_bad"]  = es.rx_bad;
     self["tx_fail"] = es.tx_fail;
+    self["fram_blocked"] = es.fram_blocked;
+    if (es.ctrl_count) {
+        JsonObject c = doc["controller"].to<JsonObject>();
+        c["name"]   = es.ctrl_name;
+        c["online"] = es.ctrl_online;
+        c["last_seen_s"] = (millis() - es.ctrl_last_ms) / 1000;
+    } else {
+        doc["controller"] = nullptr;
+    }
 
     JsonArray arr = doc["lamps"].to<JsonArray>();
     PeerInfo p;

@@ -653,7 +653,9 @@ async function loadGroup() {
   const modeDiffer = st && onlinePeers().some(l => l.mode !== st.mode);
   $('btnAllMode').style.display = modeDiffer ? '' : 'none';
   $('groupMeta').textContent = g.self.enabled
-    ? 'ESP-NOW ch ' + g.self.channel + ' · ' + g.self.mac + ' · rx ' + g.self.rx_ok + ' (rejected ' + g.self.rx_bad + ') · tx fail ' + g.self.tx_fail
+    ? 'ESP-NOW ch ' + g.self.channel + ' · ' + g.self.mac + ' · rx ' + g.self.rx_ok + ' (rejected ' + g.self.rx_bad + ') · tx fail ' + g.self.tx_fail +
+      (g.controller ? ' · panel: ' + g.controller.name + (g.controller.online ? '' : ' (offline)') : '') +
+      (g.self.fram_blocked ? ' · FRAM error: changes stay on this lamp' : '')
     : 'ESP-NOW disabled (no WiFi password)';
   // Program pobrany / skasowany (tombstone z innej lampy) / aktywny zmieniony → odśwież listę programów.
   // Własny skrót katalogu, bo in_sync wraca na true w ułamku sekundy i odpytywanie co 5 s go przegapia

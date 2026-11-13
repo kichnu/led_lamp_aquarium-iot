@@ -3,6 +3,7 @@
 #include "../core/logging.h"
 #include "../core/lamp_lock.h"
 #include "../hardware/rtc_controller.h"
+#include "../hardware/fram_controller.h"
 #include "../hardware/fram_constants.h"
 #include "../lamp/lamp_storage.h"
 #include "../lamp/program_store.h"
@@ -49,7 +50,14 @@ enum FrameType : uint8_t {
     FT_ACK,             // ack of FT_ACTIVATE
     FT_MODE,            // mode switch / live Test Light values (full state in every frame)
     FT_MODE_ACK,        // ack of FT_MODE with ack = 1
+    FT_CTRL_HB,         // broadcast from a controller (touch panel): may send FT_ACTIVATE / FT_MODE /
+                        // FT_LIST_REQ / FT_PROG_REQ; not a lamp — not listed, no LIST_REQ to it, no time source
 };
+
+// HbBody.flags
+#define HB_FLAG_ORPHAN      0x01        // active program orphaned
+#define HB_FLAG_FRAM_FAIL   0x02        // FRAM not available — lamp runs from RAM (factory program)
+#define HB_FLAG_RTC_FAIL    0x04        // DS3231 missing or without valid time
 
 enum AckStatus : uint8_t { ACK_ACTIVATED = 0, ACK_FETCHING, ACK_REJECTED };
 
@@ -72,9 +80,14 @@ struct HbBody {
     uint8_t  prog_count;
     uint8_t  mode;
     uint8_t  time_q;
-    uint8_t  flags;             // bit0: active program orphaned
+    uint8_t  flags;             // HB_FLAG_*
     char     fw[12];
     uint32_t mode_clock;        // current mode session key — a rebooted lamp catches up its clock
+};
+struct CtrlHbBody {
+    char     name[32];
+    char     fw[12];
+    uint32_t ip;
 };
 struct ListBody {
     uint8_t  kind;
@@ -120,6 +133,7 @@ struct ModeAckBody {
 
 static_assert(sizeof(FrameHdr) + sizeof(HbBody) + TAG_LEN <= FRAME_MAX, "HB too large");
 static_assert(sizeof(FrameHdr) + sizeof(ListBody) + TAG_LEN <= FRAME_MAX, "LIST too large");
+static_assert(sizeof(CtrlHbBody) == 48, "CtrlHbBody layout (panel copy in home_display-iot)");
 static_assert(sizeof(FrameHdr) + sizeof(ProgDataBody) + TAG_LEN <= FRAME_MAX, "PROG_DATA too large");
 static_assert((PROGRAM_BLOB_MAX + CHUNK_DATA - 1) / CHUNK_DATA <= 255, "too many chunks");
 
@@ -136,8 +150,10 @@ struct Peer {
     uint32_t last_seq;
     uint32_t last_seen_ms;
     uint32_t last_list_req_ms;
-    bool     have_hb;
-    HbBody   hb;
+    bool     have_hb;           // lamp heartbeat received
+    bool     is_ctrl;           // controller heartbeat received (panel) — never a lamp
+    uint32_t last_ctrl_ms;
+    HbBody   hb;                // controller: only name / fw / ip filled
     uint32_t last_cmd_id;       // last FT_ACTIVATE from this lamp (repeat = ACK only)
 };
 
@@ -180,7 +196,8 @@ static uint32_t s_hbDueMs = 0;          // 0 = none scheduled
 static uint32_t s_lastChangeCheckMs = 0;
 static uint32_t s_lastHash = 0;
 static uint64_t s_lastActiveId = 0;
-static bool     s_lastOrphan = false;
+static uint8_t  s_lastFlags = 0;
+static bool     s_framFailLogged = false;
 static uint32_t s_lastTimeSetMs = 0;
 static bool     s_timeSetOnce = false;
 
@@ -249,9 +266,13 @@ static Peer* findPeer(const uint8_t* mac) {
 static Peer* addPeer(const uint8_t* mac) {
     Peer* slot = nullptr;
     for (auto& p : s_peers) if (!p.used) { slot = &p; break; }
-    if (!slot) {   // full — evict the longest silent one
-        slot = &s_peers[0];
-        for (auto& p : s_peers) if (millis() - p.last_seen_ms > millis() - slot->last_seen_ms) slot = &p;
+    if (!slot) {   // full — evict the longest silent controller, otherwise the longest silent lamp
+        for (auto& p : s_peers)
+            if (p.is_ctrl && (!slot || millis() - p.last_seen_ms > millis() - slot->last_seen_ms)) slot = &p;
+        if (!slot) {
+            slot = &s_peers[0];
+            for (auto& p : s_peers) if (millis() - p.last_seen_ms > millis() - slot->last_seen_ms) slot = &p;
+        }
         esp_now_del_peer(slot->mac);
     }
     memset(slot, 0, sizeof(*slot));
@@ -264,7 +285,7 @@ static Peer* addPeer(const uint8_t* mac) {
     info.ifidx = WIFI_IF_STA;
     info.encrypt = false;       // authenticity from HMAC; content is not secret
     if (!esp_now_is_peer_exist(mac)) esp_now_add_peer(&info);
-    LOG_INFO("ESP-NOW: new lamp %02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    LOG_INFO("ESP-NOW: new peer %02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     return slot;
 }
 
@@ -299,6 +320,24 @@ static bool sendFrame(const uint8_t* mac, FrameType type, const void* body, size
     return true;
 }
 
+static uint8_t hbFlags(bool orphan) {
+    uint8_t f = orphan ? HB_FLAG_ORPHAN : 0;
+    if (!isFramInitialized()) f |= HB_FLAG_FRAM_FAIL;
+    if (!isRTCWorking()) f |= HB_FLAG_RTC_FAIL;
+    return f;
+}
+
+// Lamp without FRAM runs the factory program from RAM: it must not push its library, mode or program
+// to the other lamps (incident 2026-10-29, USTALENIA.md "Sekrety i awaria FRAM/RTC").
+static bool framBlocksGroup(const char* what) {
+    if (isFramInitialized()) return false;
+    if (!s_framFailLogged) {
+        LOG_WARNING("ESP-NOW: FRAM error — %s not sent to other lamps (local only)", what);
+        s_framFailLogged = true;
+    }
+    return true;
+}
+
 static void sendHeartbeat() {
     HbBody b;
     memset(&b, 0, sizeof(b));
@@ -314,7 +353,7 @@ static void sendHeartbeat() {
         b.prog_count = catalogCount();
     }
     b.catalog_hash = s_lastHash;
-    b.flags = s_lastOrphan ? 1 : 0;
+    b.flags = s_lastFlags;
     LampStatus st;
     getLampStatus(st);
     b.mode = st.mode;
@@ -517,12 +556,25 @@ static void onHeartbeat(Peer& p, const HbBody& b) {
     }
 
     // Catalog hash differs → request lists (each side fetches what it is missing)
-    if (b.catalog_hash != s_lastHash && !s_xfer.active && s_fetchCount == 0 &&
+    if (b.catalog_hash != s_lastHash && isFramInitialized() && !s_xfer.active && s_fetchCount == 0 &&
         (p.last_list_req_ms == 0 || millis() - p.last_list_req_ms >= LIST_REQ_MIN_MS)) {
         p.last_list_req_ms = millis();
         if (!p.last_list_req_ms) p.last_list_req_ms = 1;
         sendFrame(p.mac, FT_LIST_REQ, nullptr, 0);
     }
+}
+
+static void onCtrlHeartbeat(Peer& p, const CtrlHbBody& b) {
+    if (p.have_hb) return;      // a lamp MAC is never a controller
+    bool first = !p.is_ctrl;
+    p.is_ctrl = true;
+    p.last_ctrl_ms = millis();
+    memcpy(p.hb.name, b.name, sizeof(p.hb.name));
+    p.hb.name[sizeof(p.hb.name) - 1] = '\0';
+    memcpy(p.hb.fw, b.fw, sizeof(p.hb.fw));
+    p.hb.fw[sizeof(p.hb.fw) - 1] = '\0';
+    p.hb.ip = b.ip;
+    if (first) LOG_INFO("ESP-NOW: controller %s (%s), fw %s", p.hb.name, IPAddress(b.ip).toString().c_str(), p.hb.fw);
 }
 
 static void onList(const Peer& p, const ListBody& b, size_t len) {
@@ -604,7 +656,8 @@ static void onMode(const Peer& p, const ModeBody& b) {
         memcpy(s_sess.origin, p.mac, 6);
         s_sess.seq = b.seq;
         applyMode(b);
-        if (c > 0) LOG_INFO("ESP-NOW: mode %s from %s", lampModeStr((LampMode)b.mode), p.have_hb ? p.hb.name : "?");
+        if (c > 0) LOG_INFO("ESP-NOW: mode %s from %s", lampModeStr((LampMode)b.mode),
+                            (p.have_hb || p.is_ctrl) ? p.hb.name : "?");
     }
     if (b.ack) {
         ModeAckBody a = { b.clock, b.seq };
@@ -643,19 +696,19 @@ static void handleFrame(const RxItem& it) {
             if (blen >= offsetof(HbBody, mode_clock)) { HbBody b = {}; memcpy(&b, body, min(blen, sizeof(b))); onHeartbeat(*p, b); }
             break;
         case FT_LIST_REQ:
-            sendLists(p->mac);
+            if (isFramInitialized()) sendLists(p->mac);     // RAM-only library is not shared
             break;
         case FT_LIST:
             if (blen >= 4) { ListBody b = {}; memcpy(&b, body, min(blen, sizeof(b))); onList(*p, b, blen); }
             break;
         case FT_PROG_REQ:
-            if (blen >= sizeof(ProgReqBody)) { ProgReqBody b; memcpy(&b, body, sizeof(b)); sendProgChunk(p->mac, b.id, b.chunk); }
+            if (blen >= sizeof(ProgReqBody) && isFramInitialized()) { ProgReqBody b; memcpy(&b, body, sizeof(b)); sendProgChunk(p->mac, b.id, b.chunk); }
             break;
         case FT_PROG_DATA:
             if (blen >= offsetof(ProgDataBody, data)) { ProgDataBody b = {}; memcpy(&b, body, min(blen, sizeof(b))); onProgData(*p, b, blen); }
             break;
         case FT_ACTIVATE:
-            if (blen >= sizeof(ActivateBody) && p->have_hb) { ActivateBody b; memcpy(&b, body, sizeof(b)); onActivate(*p, b); }
+            if (blen >= sizeof(ActivateBody) && (p->have_hb || p->is_ctrl)) { ActivateBody b; memcpy(&b, body, sizeof(b)); onActivate(*p, b); }
             break;
         case FT_ACK:
             if (blen >= sizeof(AckBody)) { AckBody b; memcpy(&b, body, sizeof(b)); onAck(*p, b); }
@@ -665,6 +718,9 @@ static void handleFrame(const RxItem& it) {
             break;
         case FT_MODE_ACK:
             if (blen >= sizeof(ModeAckBody)) { ModeAckBody b; memcpy(&b, body, sizeof(b)); onModeAck(*p, b); }
+            break;
+        case FT_CTRL_HB:
+            if (blen >= sizeof(CtrlHbBody)) { CtrlHbBody b; memcpy(&b, body, sizeof(b)); onCtrlHeartbeat(*p, b); }
             break;
         default:
             break;
@@ -744,13 +800,13 @@ void updateEspNow() {
         s_lastChangeCheckMs = now;
         uint32_t hash = catalogHash();
         uint64_t act = activeProgram().id;
-        bool orphan = activeIsOrphan();
+        uint8_t flags = hbFlags(activeIsOrphan());
         LampStatus st;
         getLampStatus(st);
-        if (hash != s_lastHash || act != s_lastActiveId || orphan != s_lastOrphan || st.mode != s_lastMode) {
+        if (hash != s_lastHash || act != s_lastActiveId || flags != s_lastFlags || st.mode != s_lastMode) {
             s_lastHash = hash;
             s_lastActiveId = act;
-            s_lastOrphan = orphan;
+            s_lastFlags = flags;
             s_lastMode = st.mode;
             scheduleHeartbeat();
         }
@@ -846,6 +902,16 @@ void espnowStatus(EspNowStatus& out) {
     out.rx_ok = s_rxOk;
     out.rx_bad = s_rxBad;
     out.tx_fail = s_txFail + s_txNoAck;
+    out.fram_blocked = !isFramInitialized();
+    for (auto& p : s_peers) {
+        if (!p.used || !p.is_ctrl) continue;
+        out.ctrl_count++;
+        if (out.ctrl_count == 1 || p.last_ctrl_ms > out.ctrl_last_ms) {
+            strncpy(out.ctrl_name, p.hb.name, sizeof(out.ctrl_name) - 1);
+            out.ctrl_online = millis() - p.last_ctrl_ms < PEER_ONLINE_MS;
+            out.ctrl_last_ms = p.last_ctrl_ms;
+        }
+    }
 }
 
 bool espnowActiveOnPeer(uint64_t id, char* name, size_t nameLen) {
@@ -859,7 +925,7 @@ bool espnowActiveOnPeer(uint64_t id, char* name, size_t nameLen) {
 }
 
 uint8_t espnowActivateAll(uint64_t id) {
-    if (!s_enabled) return 0;
+    if (!s_enabled || framBlocksGroup("set-on-all")) return 0;
     LampLock lock;
     uint8_t n = 0;
     for (auto& p : s_peers) {
@@ -880,7 +946,7 @@ uint8_t espnowActivateAll(uint64_t id) {
 }
 
 uint8_t espnowModeChanged(bool newSession, bool final) {
-    if (!s_enabled) return 0;
+    if (!s_enabled || framBlocksGroup("mode")) return 0;
     LampLock lock;
     if (newSession || !macEq(s_sess.origin, s_selfMac)) {
         uint32_t clk = s_clockSeen + 1;

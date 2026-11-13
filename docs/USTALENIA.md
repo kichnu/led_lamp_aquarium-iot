@@ -177,7 +177,8 @@ przestawiło .5 na program fabryczny.
   repo publiczne — usunięte z kodu 2026-10-29 (zostaje w historii git). Rotację hasła i ponowny provisioning obu lamp robi Krzysztof.
   Po rotacji ESP-NOW (HMAC z hasła Wi-Fi) działa dopiero, gdy obie lampy mają nowe hasło.
 - **Plan „2b” — punkty 1–3 zaimplementowane 2026-10-29** (`scripts/wifi_secret.py`, `config.cpp` bez wartości,
-  pusty fallback = brak `WiFi.begin()`, `creds_fallback` w `/api/status` + napis w GUI); punkty 4–5 otwarte:
+  pusty fallback = brak `WiFi.begin()`, `creds_fallback` w `/api/status` + napis w GUI); punkty 4–5
+  zaimplementowane 2026-11-13 (FW 0.3.0, razem z etapem 4 panelu — szczegóły niżej w „Panel dotykowy jako sterownik”):
   1. `scripts/ota_secret.py` (albo osobny `scripts/wifi_secret.py`) czyta `IOT_WIFI_FALLBACK_SSID` /
      `IOT_WIFI_FALLBACK_PASSWORD` z `~/.secrets/iot.env` i generuje `$BUILD_DIR/generated/wifi_secret.h`
      (zapis tylko przy zmianie, bez `-D` w `build_flags` — inaczej pełny rebuild).
@@ -190,6 +191,19 @@ przestawiło .5 na program fabryczny.
      biblioteki.
 
   Punkty 4–5 wynikają z reguły „awaria widoczna i bez maskowania”, nie z samych sekretów — można je wdrożyć osobno.
+- **Panel dotykowy jako sterownik i awaria FRAM w ESP-NOW (2026-11-13, FW 0.3.0)** — plan:
+  `home_display-iot/docs/PLAN_WDROZENIA.md`, etap 4.
+  - Nowa ramka `FT_CTRL_HB` (typ 10, `CtrlHbBody`: nazwa 32 B, fw 12 B, IP) — heartbeat sterownika. Peer z
+    `is_ctrl`: może wysyłać `FT_ACTIVATE`, `FT_MODE`, `FT_LIST_REQ`, `FT_PROG_REQ`; nie jest na liście lamp
+    (`have_hb` = false), nie dostaje `LIST_REQ`, nie jest źródłem czasu ani licznika `programs_created`;
+    przy pełnej tablicy peerów usuwany przed lampami. W GUI (Lamps) napis „panel: nazwa”.
+  - `flags` w heartbeacie: bit0 osierocony program, bit1 awaria FRAM (`!isFramInitialized()`), bit2 awaria
+    RTC (`!isRTCWorking()` — brak DS3231 albo brak poprawnego czasu). Zmiana flag = heartbeat od razu.
+  - Lampa bez FRAM: nie odpowiada na `FT_LIST_REQ` / `FT_PROG_REQ`, sama nie wysyła `LIST_REQ`, nie wysyła
+    `FT_ACTIVATE` ani `FT_MODE` (tryb przełączony w GUI działa tylko lokalnie), `api/program-activate-all` i
+    `api/mode-all` zwracają 503 z komunikatem; heartbeat (z flagą) dalej wysyła.
+  - Brak FRAM → `initFRAM()` co 60 s w `loop()`; po sukcesie restart (`restartWithLedsHeldLow()`) zamiast
+    inicjalizacji biblioteki na żywo. Awaria FRAM w trakcie pracy (błędy zapisu) nadal nie jest wykrywana.
 - **Wyjątek od reguły buzzera i krytycznego alarmu (obie lampy, biała i czarna):** lampa nie ma buzzera i go nie
   dostaje. Awarię widać na lampie (świeci programem fabrycznym albo wcale) i w GUI: badge „RAM ONLY” / błąd FRAM/RTC
   na pasku statusu, `fram_ok` / `rtc_ok` w `/api/status` (→ dashboard VPS). Uzasadnienie: lampa nie wykonuje

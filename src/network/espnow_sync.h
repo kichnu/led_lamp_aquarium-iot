@@ -10,6 +10,8 @@
 // in chunks by itself. Time: a lamp without fresh NTP takes UTC from a lamp that has it.
 // Mode sync: Night/Test/Auto and live Test Light values on all lamps online, last command wins.
 // Frames: HMAC-SHA256 (16 B) keyed from the Wi-Fi password + counter against replays.
+// Controller (touch panel, FT_CTRL_HB): may send set-on-all / mode / list + program requests, is not a lamp.
+// FRAM error: heartbeat flag, but no library / mode / set-on-all sent to other lamps.
 // Channel = Wi-Fi connection channel (single AP), modem sleep off (otherwise frames are lost).
 // RX callback only queues; processing in updateEspNow() from loop() under LampLock.
 // ============================================================
@@ -42,6 +44,11 @@ struct EspNowStatus {
     uint64_t pending_activate;  // "set on all lamps" waiting for the program fetch
     uint32_t rx_ok, rx_bad;     // frames accepted / rejected (HMAC, replay, format)
     uint32_t tx_fail;
+    bool     fram_blocked;      // FRAM error: library / mode / set-on-all not sent to other lamps
+    uint8_t  ctrl_count;        // controllers (touch panel) known
+    char     ctrl_name[32];     // most recently heard controller
+    bool     ctrl_online;
+    uint32_t ctrl_last_ms;
 };
 
 void initEspNow();              // after initWiFi() (WiFi.mode(STA))
