@@ -207,7 +207,7 @@ przestawiło .5 na program fabryczny.
     `api/mode-all` zwracają 503 z komunikatem; heartbeat (z flagą) dalej wysyła.
   - Brak FRAM → `initFRAM()` co 60 s w `loop()`; po sukcesie restart (`restartWithLedsHeldLow()`) zamiast
     inicjalizacji biblioteki na żywo. Awaria FRAM w trakcie pracy (błędy zapisu) nadal nie jest wykrywana.
-- **Wyjątek od reguły buzzera i krytycznego alarmu (obie lampy, biała i czarna):** lampa nie ma buzzera i go nie
+- **Wyjątek od reguły buzzera i krytycznego alarmu (wszystkie lampy — biała, czarna i trzecia, dołączona 2026-11-27):** lampa nie ma buzzera i go nie
   dostaje. Awarię widać na lampie (świeci programem fabrycznym albo wcale) i w GUI: badge „RAM ONLY” / błąd FRAM/RTC
   na pasku statusu, `fram_ok` / `rtc_ok` w `/api/status` (→ dashboard VPS). Uzasadnienie: lampa nie wykonuje
   działań, które mogą zaszkodzić zwierzętom (w przeciwieństwie do dozownika czy grzałki), a brak FRAM degraduje ją
