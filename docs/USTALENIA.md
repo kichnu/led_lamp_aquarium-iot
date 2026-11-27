@@ -30,6 +30,9 @@ i `CURVE_EDITOR_IMPLEMENTATION.md`.
 ### Architektura
 - Lampa autonomiczna (własny RTC + FRAM, krzywa liczona lokalnie). ESP-NOW między lampami, bez mastera,
   każda lampa serwuje GUI (§9.1).
+- Odrzucone (2026-11-16): jeden wspólny sterownik poza lampami (2 m przewodu: 24 V/GND + A–D + FAN) zamiast ESP
+  w każdej lampie. Nie wracać do tego. Powody: jeden punkt awarii dla całego oświetlenia, biała lampa przy
+  odłączonym kablu świeci na 100 %, potrzebny bufor dla każdej lampy (74ACT) i staranne prowadzenie mas/ekranowanie.
 - Stały IP + własna ścieżka nginx `/device/lampN/`, trusted-proxy jak w termostacie.
 - Czas: RTC w UTC, krzywe w czasie lokalnym (`POLAND_TZ`), program przeskakuje z zegarem przy DST (§9.2).
 - OTA + log-socket od pierwszego etapu; reuse modułów z `src/` (RTC, web, provisioning, credentials, security).

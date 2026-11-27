@@ -259,6 +259,8 @@ Ustalone (użytkownik chce jeszcze „przespać się" ze szczegółami, więc tr
 - ~~Tryby „grupa/indywidualnie" z dwoma slotami~~ → zastąpione biblioteką programów (9.3).
 - ~~Znacznik czasu jako jedyna miara „najnowszy wygrywa"~~ (RTC może mieć zły czas) → przy niezmiennych
   programach konflikt w ogóle nie występuje.
+- ~~Jeden zewnętrzny sterownik dla wszystkich lamp (przewód 2 m, PWM A–D + FAN)~~ (2026-11-16) → zostaje ESP
+  w każdej lampie + ESP-NOW (powody w USTALENIA.md, Architektura).
 
 ---
 
