@@ -13,13 +13,14 @@ i `CURVE_EDITOR_IMPLEMENTATION.md`.
 - Wersja czarna lampy (2026-10-09): pull-down na pinie 2 Hi7001 (C 500 Ω, A/B/D 1 kΩ) → linia wisząca = OFF,
   brak błysku przy starcie/resecie. A–D z ESP bez rezystora szeregowego (z 1 kΩ kanał C by się nie zapalał), FAN
   przez 1 kΩ. Polaryzacja bez zmian — jeden firmware dla obu lamp, bez `#if` (§3.1).
-- Pinout (§11): PWM A–D = GPIO3–6 (przetestowane), FAN = GPIO7, I2C SDA 21 / SCL 20, DS18B20 (rezerwa) = GPIO2,
-  przycisk provisioning = GPIO10, GPIO8/9 wolne.
+- Pinout (§11): PWM A–D = GPIO3–6 (przetestowane), ~~FAN = GPIO7~~ → GPIO7 = pin roli master/slave (2026-12-12),
+  I2C SDA 21 / SCL 20, DS18B20 (rezerwa, nieużywana) = GPIO2, przycisk provisioning = GPIO10, GPIO8/9 wolne.
 - FRAM I2C 32 KB (FM24W256 / MB85RC256V) pod 0x50–0x53 (nie 0x57), DS3231 0x68 na tej samej magistrali (§10).
 - PWM LED: LEDC 14 bit, 100 % = 2^14, **500 Hz** jako `#define LED_PWM_FREQ_HZ 500` (stała kompilacji, nie w FRAM)
   (§6).
-- Wentylator: PWM **500 Hz** (`#define FAN_PWM_FREQ_HZ 500`), PWM wentylatora = szacowana moc LED (P 45 % → 45 %),
-  histereza: start przy P ≥ 20 %, stop przy P < 18 % (`fan_min_pct` = 20, `fan_off_pct` = 18, w FRAM).
+- ~~Wentylator: PWM **500 Hz** (`#define FAN_PWM_FREQ_HZ 500`), PWM wentylatora = szacowana moc LED (P 45 % → 45 %),
+  histereza: start przy P ≥ 20 %, stop przy P < 18 % (`fan_min_pct` = 20, `fan_off_pct` = 18, w FRAM).~~
+  → 2026-12-12: chłodzenie pasywne na radiatorze, wentylator i jego logika do usunięcia (patrz „Master/slave”).
 - Udział mocy kanałów (`power_frac`, domyślne w FRAM do czasu pomiaru #4–#5): A 15 %, B 10 %, C 60 %, D 15 %.
   Nie są addytywne: część diod świeci w dwóch kanałach naraz, więc Σ mocy kanałów mierzonych osobno > moc przy
   wszystkich włączonych. Edycja w GUI w sekcji „settings” (domyślnie ukrytej).
@@ -28,11 +29,13 @@ i `CURVE_EDITOR_IMPLEMENTATION.md`.
   (§3, §6). Po włączeniu zasilania rampa od 0 do wartości programu.
 
 ### Architektura
-- Lampa autonomiczna (własny RTC + FRAM, krzywa liczona lokalnie). ESP-NOW między lampami, bez mastera,
-  każda lampa serwuje GUI (§9.1).
+- ~~Lampa autonomiczna (własny RTC + FRAM, krzywa liczona lokalnie). ESP-NOW między lampami, bez mastera,
+  każda lampa serwuje GUI (§9.1).~~ → od 2026-12-12 master/slave przez ESP-NOW (sekcja „Master/slave”).
 - Odrzucone (2026-11-16): jeden wspólny sterownik poza lampami (2 m przewodu: 24 V/GND + A–D + FAN) zamiast ESP
   w każdej lampie. Nie wracać do tego. Powody: jeden punkt awarii dla całego oświetlenia, biała lampa przy
   odłączonym kablu świeci na 100 %, potrzebny bufor dla każdej lampy (74ACT) i staranne prowadzenie mas/ekranowanie.
+  Ponownie odrzucone 2026-12-12 w wariancie z 30 cm przewodów od środkowej lampy: przewody między lampami widoczne,
+  do tego bufory (C3 ma 6 kanałów LEDC na 12 sygnałów) i lutowanie. Zamiast tego master/slave przez ESP-NOW.
 - Stały IP + własna ścieżka nginx `/device/lampN/`, trusted-proxy jak w termostacie.
 - Czas: RTC w UTC, krzywe w czasie lokalnym (`POLAND_TZ`), program przeskakuje z zegarem przy DST (§9.2).
 - OTA + log-socket od pierwszego etapu; reuse modułów z `src/` (RTC, web, provisioning, credentials, security).
@@ -106,9 +109,9 @@ i `CURVE_EDITOR_IMPLEMENTATION.md`.
 - Oś Y wykresu: każdy kanał 0–100 % własnej mocy (jak w prototypie). Osobno w GUI wyświetlana szacowana moc tracona
   na LED (Σ `power_frac` · duty) — ta sama wartość, której używa wentylator.
 - PWM: `duty = max(min_duty, pow(v, gamma) · 16384)`, parametry per kanał w FRAM (do pomiaru: γ = 1, min_duty = 0).
-- Wentylator feedforward, bez czujnika: `P = Σ power_frac · duty` (duty po gammie/`min_duty`), przeliczane co ~30 s
+- ~~Wentylator feedforward, bez czujnika: `P = Σ power_frac · duty` (duty po gammie/`min_duty`), przeliczane co ~30 s
   i wprost na PWM = min(P, 100 %) (Σ może przekroczyć 1). Histereza: wyłączony → start przy P ≥ 20 %,
-  włączony → stop przy P < 18 %. Bez kick-startu.
+  włączony → stop przy P < 18 %. Bez kick-startu.~~ → wentylator usunięty (2026-12-12).
 - Tryb testowy: start od 50 %, bez timeoutu. Tryb nocny: preset z FRAM, tylko ręcznie. Jedna wspólna rampa dla
   przełączeń trybów i programów. ~~domyślnie 10 s, zakres 3–30 s w GUI (`ramp_s` w FRAM)~~ → od 2026-10-10 stała
   5 s w kodzie (`RAMP_MS`), bez ustawienia w GUI (patrz „Synchronizacja trybów”).
@@ -118,6 +121,32 @@ i `CURVE_EDITOR_IMPLEMENTATION.md`.
   zadana, krok 1 %, wypełnienie = faktyczne wyjście). Night Light tylko włącza preset; preset edytowany w Settings
   (pola A–D w %, zapis przy włączonym Night Light od razu zmienia wyjście). Osobna karta Manual Control usunięta.
 - API: POST jako form-urlencoded (szkic w `CURVE_EDITOR_IMPLEMENTATION.md` §6).
+
+### Master/slave (2026-12-12, do implementacji)
+Powód: problem z wentylatorami → chłodzenie pasywne na dużym radiatorze, przy okazji uproszczenie synchronizacji.
+- Zawsze jeden program dla wszystkich trzech lamp.
+- Master: lampa z FRAM i RTC (DS3231). Jedyne źródło prawdy: biblioteka programów, aktywny program, tryb
+  (Night/Test/Auto), ustawienia; pełne GUI z edytorem.
+- Slave: samo ESP, bez FRAM i RTC. Replika, nie strumień: slave liczy krzywą lokalnie (`light_engine`) z kopii
+  aktywnego programu w NVS; zanik ESP-NOW lub awaria mastera nie zatrzymuje świecenia. Heartbeat mastera niesie
+  czas UTC, id aktywnego programu, tryb i wartości Test Light; inne id → slave pobiera program (transfer w kawałkach
+  jak dziś), zapisuje w NVS i przełącza rampą. Czas po restarcie bez mastera: SNTP; bez żadnego źródła czasu →
+  rampa do 0 i badge „brak czasu”. GUI slave'a tylko statusowe (stan, rola, link do mastera, wersja), bez edytora.
+- Rola z pinu GPIO7 (dawny FAN; nie strapping): `INPUT_PULLUP`, odczyt raz przy starcie; zworka do GND = master,
+  wiszący = slave. Przewód FAN do lampy odłączyć (wejście wentylatora ma 3,3 V → pin zawsze HIGH). Jedna binarka
+  dla wszystkich lamp, bez `#if`. Rola nigdy z wykrycia FRAM: master bez FRAM/RTC = badge błędu, nie cichy slave.
+  Rola w GUI i w `/api/status` (`role`); heartbeat niesie rolę, dwa mastery = badge „konflikt”.
+- Provisioning slave'a (etap 1): jak dziś przez AP (GPIO10 5 s), poświadczenia zaszyfrowane w NVS zamiast FRAM.
+  Klucz grupy ESP-NOW nadal z hasła Wi-Fi. Formularz AP ten sam co w masterze; w nagłówku strony AP wyświetlana
+  rola („RL90 master” / „RL90 slave”) — od razu widać, czy zworka GPIO7 jest dobrze ustawiona.
+- Ustawienia (gamma i `min_duty` kanałów, preset nocny, `power_frac`) wspólne dla wszystkich lamp, trzymane
+  w FRAM mastera i rozsyłane do slave'ów; ewentualne różnice między lampami bez znaczenia.
+- Pomiar temperatury: nie implementujemy (DS18B20 na GPIO2 zostaje tylko jako rezerwa pinu).
+- Odpada z obecnego ESP-NOW: wymiana i scalanie katalogów, kolejka pobierania, „last command wins” z kluczem
+  sesji, wzajemne ustawianie czasu, blokowanie grupy przy błędzie FRAM. Panel dotykowy (home_display-iot,
+  `CtrlHbBody`) rozmawia tylko z masterem — sprawdzić przy przeróbce.
+- Bez zmian: biała lampa przy martwym ESP świeci 100 % (brak pull-downów) — przy chłodzeniu pasywnym potwierdzić,
+  że radiator wytrzymuje 100 % na stałe, albo dołożyć pull-downy jak w czarnej.
 
 ### ESP-NOW (2026-10-10) — plan w `ESPNOW_PLAN.md`
 - Klucz grupy do HMAC ramek wyliczany z hasła Wi-Fi (SHA-256 ze stałą), provisioning bez zmian. Zmiana hasła
@@ -232,6 +261,15 @@ Brak — wszystkie punkty blokujące szkielet są ustalone.
 - Piny FAN, I2C, DS18B20, przycisk, `gpio_hold` — nietestowane; testy już tylko na finalnym sprzęcie i kodzie
   (`pwm_test/` nie będzie dalej rozwijany).
 - Prototyp HTML edytora nieuruchomiony w przeglądarce po stronie Claude (tylko logika w Pythonie).
+- Master/slave: parowanie slave'a przez ESP-NOW (etap 2) — okno w GUI mastera + X25519, master wysyła SSID,
+  hasło, kanał, losowy klucz grupy (niezależny od hasła Wi-Fi) i hasło admina; przy rotacji hasła Wi-Fi master
+  najpierw rozsyła nowe poświadczenia. Czy robić — po etapie 1.
+- Master/slave w gicie: tag na obecnym stanie + gałąź (rekomendacja) czy osobne repo.
+- Porządki (2026-12-12): `src/crypto/aes.cpp` i `sha256.cpp` to własne implementacje AES-256-CBC i SHA-256
+  (~490 linii), dublujące mbedtls używany już w `auth_manager.cpp` i `espnow_sync.cpp`. Zamienić na
+  `mbedtls_aes_crypt_cbc` / `mbedtls_md` (sprzętowy akcelerator C3), zachowując tryb CBC, IV z FRAM i padding —
+  istniejące poświadczenia w FRAM odczytają się bez ponownego provisioningu. Osobny commit, przy przeróbce
+  provisioningu slave'ów (master/slave), nie wcześniej.
 
 ## Nieaktualne w dokumentach (poprawić przed kodem)
 
