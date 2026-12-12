@@ -141,6 +141,8 @@ Powód: problem z wentylatorami → chłodzenie pasywne na dużym radiatorze, pr
   rola („RL90 master” / „RL90 slave”) — od razu widać, czy zworka GPIO7 jest dobrze ustawiona.
 - Ustawienia (gamma i `min_duty` kanałów, preset nocny, `power_frac`) wspólne dla wszystkich lamp, trzymane
   w FRAM mastera i rozsyłane do slave'ów; ewentualne różnice między lampami bez znaczenia.
+- Git: tag `espnow-p2p-final` na ostatnim stanie architektury bez mastera, praca na gałęzi `master-slave`,
+  scalenie do `main` po teście na sprzęcie. Bez osobnego repo.
 - Pomiar temperatury: nie implementujemy (DS18B20 na GPIO2 zostaje tylko jako rezerwa pinu).
 - Odpada z obecnego ESP-NOW: wymiana i scalanie katalogów, kolejka pobierania, „last command wins” z kluczem
   sesji, wzajemne ustawianie czasu, blokowanie grupy przy błędzie FRAM. Panel dotykowy (home_display-iot,
@@ -264,7 +266,6 @@ Brak — wszystkie punkty blokujące szkielet są ustalone.
 - Master/slave: parowanie slave'a przez ESP-NOW (etap 2) — okno w GUI mastera + X25519, master wysyła SSID,
   hasło, kanał, losowy klucz grupy (niezależny od hasła Wi-Fi) i hasło admina; przy rotacji hasła Wi-Fi master
   najpierw rozsyła nowe poświadczenia. Czy robić — po etapie 1.
-- Master/slave w gicie: tag na obecnym stanie + gałąź (rekomendacja) czy osobne repo.
 - Porządki (2026-12-12): `src/crypto/aes.cpp` i `sha256.cpp` to własne implementacje AES-256-CBC i SHA-256
   (~490 linii), dublujące mbedtls używany już w `auth_manager.cpp` i `espnow_sync.cpp`. Zamienić na
   `mbedtls_aes_crypt_cbc` / `mbedtls_md` (sprzętowy akcelerator C3), zachowując tryb CBC, IV z FRAM i padding —
