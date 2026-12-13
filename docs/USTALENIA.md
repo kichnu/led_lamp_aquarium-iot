@@ -36,6 +36,7 @@ i `CURVE_EDITOR_IMPLEMENTATION.md`.
   odłączonym kablu świeci na 100 %, potrzebny bufor dla każdej lampy (74ACT) i staranne prowadzenie mas/ekranowanie.
   Ponownie odrzucone 2026-12-12 w wariancie z 30 cm przewodów od środkowej lampy: przewody między lampami widoczne,
   do tego bufory (C3 ma 6 kanałów LEDC na 12 sygnałów) i lutowanie. Zamiast tego master/slave przez ESP-NOW.
+  2026-12-13: wariant z buforem przy każdej lampie wraca jako opcja — sekcja „Opcja: jeden ESP + bufory”.
 - Stały IP + własna ścieżka nginx `/device/lampN/`, trusted-proxy jak w termostacie.
 - Czas: RTC w UTC, krzywe w czasie lokalnym (`POLAND_TZ`), program przeskakuje z zegarem przy DST (§9.2).
 - OTA + log-socket od pierwszego etapu; reuse modułów z `src/` (RTC, web, provisioning, credentials, security).
@@ -149,6 +150,27 @@ Powód: problem z wentylatorami → chłodzenie pasywne na dużym radiatorze, pr
   `CtrlHbBody`) rozmawia tylko z masterem — sprawdzić przy przeróbce.
 - Bez zmian: biała lampa przy martwym ESP świeci 100 % (brak pull-downów) — przy chłodzeniu pasywnym potwierdzić,
   że radiator wytrzymuje 100 % na stałe, albo dołożyć pull-downy jak w czarnej.
+
+### Opcja: jeden ESP + bufory CD74HC4050E (2026-12-13, niewybrana, nietestowana)
+Alternatywa dla master/slave przez ESP-NOW (sekcja wyżej pozostaje planem). Jeden ESP w lampie „master” steruje jej
+driverami bezpośrednio, do dwóch pozostałych lamp idzie po 30 cm przewodu (A–D + GND), bufor dopiero przy lampie.
+Wystarczą 4 sygnały PWM, bo program i ustawienia są wspólne.
+- Bufor: CD74HC4050E (DIP-16, 6 buforów nieodwracających), 1 szt. na lampę, zasilany z 3,3 V jej AMS1117 (zasilał
+  tylko moduł CBU). Wejścia bez diody do VCC — lampa bez zasilania nie obciąża linii.
+- Piny (wejście → wyjście): A 3 → 2, B 5 → 4, C 7+9 → 6+10 (dwa bufory równolegle), D 11 → 12; 14 do GND, 15 wolny;
+  **VCC = pin 1**, GND = pin 8, 13 i 16 niepodłączone; 100 nF między 1 i 8.
+- Przy ESP 100 Ω szeregowo na każdą gałąź kabla; przy buforze 4,7 kΩ do GND na każdym sygnale (przerwany kabel albo
+  ESP w resecie = lampa ciemna, także biała); wyjścia na pady A–D bez 1 kΩ.
+- Master najlepiej czarna lampa (własne pull-downy) — wtedy przy martwym ESP wszystkie trzy są ciemne.
+- Zasilanie: trzy zasilacze, każdy z własną parą +/− do swojej lampy; masy łączy tylko kabel sygnałowy, nie łączyć ich
+  drugi raz przy zasilaczach. Sprawdzić omomierzem, czy radiator nie tworzy drugiego połączenia mas.
+- Koszt: jeden punkt awarii (ESP, przetwornica albo zasilacz mastera gasi wszystkie lampy), brak informacji zwrotnej
+  z pozostałych lamp. Zysk: odpadają dwa ESP, synchronizacja i provisioning slave'ów; ESP-NOW tylko dla panelu.
+- Zamienniki: SN74AHC125N (DIP-14, OE do GND; 4 mA na wyjście, kanał C czarnej lampy bierze ok. 5,5 mA),
+  SN74LVC245A (3,3 V; DIP-20 trudno dostępny, SSOP-20 na adapterze). Nie stosować: CD4050BE (za słaby przy 3,3 V),
+  74HCT4050 / 74AHCT125 (ok. 5 V), 74HC4049 (odwraca), 74LVCH/LVTH245 (bus-hold), moduły BSS138 / TXS0108E.
+- Test przed decyzją: jedna lampa z buforem na obecnym firmware — kanały przy 1 / 50 / 100 %, odłączenie kabla w trakcie
+  świecenia.
 
 ### ESP-NOW (2026-10-10) — plan w `ESPNOW_PLAN.md`
 - Klucz grupy do HMAC ramek wyliczany z hasła Wi-Fi (SHA-256 ze stałą), provisioning bez zmian. Zmiana hasła
